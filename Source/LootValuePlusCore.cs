@@ -279,6 +279,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			}
 		}
 		flag2 |= TryMigrateLeagueDefault();
+		flag2 |= Settings.MigrateValueSummaryDefaults();
 		if (flag2 | (flag && TryMigrateStashValueSettings()))
 		{
 			SaveSettings();

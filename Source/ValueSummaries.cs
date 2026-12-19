@@ -42,11 +42,11 @@ public sealed partial class LootValuePlusCore
 
 	private void DrawValueSummarySettings()
 	{
-		Settings.StashSummary ??= new ValueSummarySettings { XPercent = 34.6f };
-		Settings.InventorySummary ??= new ValueSummarySettings { XPercent = 51f };
+		Settings.StashSummary ??= new ValueSummarySettings { XPercent = ValueSummarySettings.DefaultStashX };
+		Settings.InventorySummary ??= new ValueSummarySettings { XPercent = ValueSummarySettings.DefaultBackpackX };
 		if (!ImGui.TreeNode("Container value summaries##LootValuePlus")) return;
-		DrawSummarySettings("Active stash tab", Settings.StashSummary, 34.6f);
-		DrawSummarySettings("Backpack", Settings.InventorySummary, 51f);
+		DrawSummarySettings("Active stash tab", Settings.StashSummary, ValueSummarySettings.DefaultStashX);
+		DrawSummarySettings("Backpack", Settings.InventorySummary, ValueSummarySettings.DefaultBackpackX);
 		ImGui.TreePop();
 	}
 
@@ -63,25 +63,56 @@ public sealed partial class LootValuePlusCore
 			ImGui.Checkbox("Show stack quantities", ref settings.ShowQuantity);
 			ImGui.SliderInt("Top items", ref settings.TopCount, 0, 20);
 			ImGui.Combo("Top item currency", ref settings.TopCurrency, new[] { "Divine", "Exalted", "Chaos" }, 3);
-			ImGui.SliderFloat("Horizontal position (%)", ref settings.XPercent, 0, 100);
-			ImGui.SliderFloat("Vertical position (%)", ref settings.YPercent, 0, 100);
+			Vector2 screen = ImGui.GetIO().DisplaySize;
+			DrawPositionAxis("Horizontal", ref settings.HorizontalPixels, ref settings.XPercent, ref settings.XPixels, screen.X);
+			DrawPositionAxis("Vertical", ref settings.VerticalPixels, ref settings.YPercent, ref settings.YPixels, screen.Y);
 			ImGui.SliderFloat("Panel width", ref settings.Width, 180, 550);
 			ImGui.SliderFloat("Font scale", ref settings.FontScale, .7f, 1.7f);
 			ImGui.SliderFloat("Padding", ref settings.Padding, 4, 24);
 			ImGui.SliderInt("Refresh interval (ms)", ref settings.RefreshMs, 200, 3000);
-			ImGui.ColorEdit4("Background", ref settings.Background);
+			ImGui.Checkbox("Show background and border", ref settings.ShowBackground);
+			if (settings.ShowBackground)
+			{
+				Vector3 rgb = new(settings.Background.X, settings.Background.Y, settings.Background.Z);
+				if (ImGui.ColorEdit3("Background color", ref rgb)) settings.Background = new Vector4(rgb, settings.Background.W);
+				int opacity = (int)MathF.Round(Math.Clamp(settings.Background.W, 0, 1) * 255);
+				if (ImGui.SliderInt("Background alpha (0–255)", ref opacity, 0, 255)) settings.Background.W = opacity / 255f;
+			}
 			ImGui.ColorEdit4("Text", ref settings.Text);
 			ImGui.ColorEdit4("Accent", ref settings.Accent);
-			if (ImGui.Button("Reset position")) { settings.XPercent = defaultX; settings.YPercent = 72; }
+			if (ImGui.Button("Reset position"))
+			{
+				settings.HorizontalPixels = settings.VerticalPixels = false;
+				settings.XPercent = defaultX;
+				settings.YPercent = ValueSummarySettings.DefaultY;
+			}
 			ImGui.TreePop();
 		}
 		ImGui.PopID();
 	}
 
+	private static void DrawPositionAxis(string title, ref bool usePixels, ref float percent, ref float pixels, float screenSize)
+	{
+		ImGui.PushID(title);
+		int unit = usePixels ? 1 : 0;
+		if (ImGui.Combo(title + " units", ref unit, new[] { "Percent (%)", "Pixels (px)" }, 2))
+		{
+			if (screenSize > 0)
+			{
+				if (unit == 1) pixels = percent * screenSize / 100f;
+				else percent = Math.Clamp(pixels * 100f / screenSize, 0, 100);
+			}
+			usePixels = unit == 1;
+		}
+		if (usePixels) ImGui.SliderFloat(title + " position (px)", ref pixels, 0, Math.Max(1, screenSize), "%.0f");
+		else ImGui.SliderFloat(title + " position (%)", ref percent, 0, 100, "%.1f");
+		ImGui.PopID();
+	}
+
 	private void DrawValueSummaries()
 	{
-		Settings.StashSummary ??= new ValueSummarySettings { XPercent = 34.6f };
-		Settings.InventorySummary ??= new ValueSummarySettings { XPercent = 51f };
+		Settings.StashSummary ??= new ValueSummarySettings { XPercent = ValueSummarySettings.DefaultStashX };
+		Settings.InventorySummary ??= new ValueSummarySettings { XPercent = ValueSummarySettings.DefaultBackpackX };
 		var game = Core.States.InGameStateObject;
 		var ui = game.GameUi;
 		if ((!Settings.StashSummary.Enabled && !Settings.InventorySummary.Enabled) || ui.Address == 0
@@ -278,12 +309,16 @@ public sealed partial class LootValuePlusCore
 		else totals.Add(value.Count < 0 ? value.Source : "Market data unavailable");
 		var top = value.Items.Take(Math.Clamp(settings.TopCount, 0, 20)).ToArray();
 		float height = Math.Min(screen.Y, padding * 2 + line * (1 + totals.Count + (settings.ShowCounts ? 1 : 0) + (top.Length > 0 ? 1 + top.Length : 0)) + 8);
-		Vector2 pos = new(Math.Clamp(screen.X * settings.XPercent / 100, 0, screen.X - width), Math.Clamp(screen.Y * settings.YPercent / 100, 0, screen.Y - height));
+		Vector2 pos = new(ValueSummarySettings.ResolveAxis(settings.HorizontalPixels, settings.XPixels, settings.XPercent, screen.X, width),
+			ValueSummarySettings.ResolveAxis(settings.VerticalPixels, settings.YPixels, settings.YPercent, screen.Y, height));
 		var draw = ImGui.GetBackgroundDrawList();
 		var font = ImGui.GetFont();
 		uint text = ImGui.ColorConvertFloat4ToU32(settings.Text), accent = ImGui.ColorConvertFloat4ToU32(settings.Accent);
-		draw.AddRectFilled(pos, pos + new Vector2(width, height), ImGui.ColorConvertFloat4ToU32(settings.Background), 7);
-		draw.AddRect(pos, pos + new Vector2(width, height), (accent & 0x00FFFFFFu) | 0x70000000u, 7);
+		if (settings.ShowBackground)
+		{
+			draw.AddRectFilled(pos, pos + new Vector2(width, height), ImGui.ColorConvertFloat4ToU32(settings.Background), 7);
+			draw.AddRect(pos, pos + new Vector2(width, height), (accent & 0x00FFFFFFu) | 0x70000000u, 7);
+		}
 		draw.PushClipRect(pos, pos + new Vector2(width, height), true);
 		Vector2 at = pos + new Vector2(padding);
 		void Write(string label, uint color)
