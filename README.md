@@ -1,6 +1,6 @@
 # LootValuePlus
 
-Community plugin for GameHelper 3.0.9. Based on the LootValue plugin in [Gordin/GameHelper2](https://github.com/Gordin/GameHelper2), with custom market pricing, UI recovery and summary panels.
+Community plugin for GameHelper 3.0.10. Based on the LootValue plugin in [Gordin/GameHelper2](https://github.com/Gordin/GameHelper2), with custom market pricing, UI recovery and summary panels.
 
 Install in GameHelper with Plugins > Add from GitHub using this repository URL. Downloadable releases contain the plugin DLL and plugin.json.
 
@@ -15,5 +15,6 @@ The Publish release workflow builds against the selected GameHelper version and 
 ## Upstream maintenance
 
 The daily Sync upstream LootValue workflow tracks stable Gordin/GameHelper2 releases, merges changes against the recorded upstream baseline, builds against the matching GameHelper binary, and pushes a maintenance branch with a comparison link in the workflow summary. Conflicts stop the workflow before any source files are modified. After reviewing and merging the maintenance branch, run Publish release with a new plugin version and matching upstream tag.
+
 
 
