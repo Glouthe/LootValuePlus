@@ -5,7 +5,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
-  pull-requests: write
 concurrency:
   group: upstream-sync
 jobs:
@@ -28,9 +27,12 @@ jobs:
           $tag = gh release view --repo Gordin/GameHelper2 --json tagName --jq .tagName
           if ($LASTEXITCODE -ne 0) { throw 'Unable to determine upstream version' }
           $branch = "upstream-sync/$tag"
-          $existing = gh pr list --head $branch --state open --json number --jq '.[0].number // empty'
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to check maintenance pull requests' }
-          if ($existing) { exit 0 }
+          $existing = git ls-remote --heads origin "refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to check maintenance branches' }
+          if ($existing) {
+            "Maintenance branch: https://github.com/$env:GITHUB_REPOSITORY/compare/main...${branch}?expand=1" >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
           python scripts/sync_upstream.py $tag
           if ($LASTEXITCODE -ne 0) { throw 'Upstream merge requires manual review' }
           $changes = git status --porcelain
@@ -43,7 +45,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GAMEHELPER_TAG: ${{ steps.sync.outputs.tag }}
         run: ./scripts/Build-Release.ps1 -Version 1.0.1 -GameHelperTag $env:GAMEHELPER_TAG -Repository $env:GITHUB_REPOSITORY
-      - name: Open maintenance pull request
+      - name: Push maintenance branch
         if: steps.sync.outputs.tag != ''
         shell: pwsh
         env:
@@ -58,8 +60,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Commit failed' }
           git push origin "HEAD:refs/heads/$branch"
           if ($LASTEXITCODE -ne 0) { throw 'Push failed; check existing upstream sync branch' }
-          $existing = gh pr list --head $branch --json number --jq '.[0].number // empty'
-          if (!$existing) {
-            gh pr create --head $branch --title "Sync LootValue from $env:GAMEHELPER_TAG" --body 'Upstream source merged and built against the new GameHelper release. Review and test before publishing an updated plugin release.'
-            if ($LASTEXITCODE -ne 0) { throw 'Pull request creation failed' }
-          }
+          "Upstream source merged and built. Open the [maintenance comparison](https://github.com/$env:GITHUB_REPOSITORY/compare/main...${branch}?expand=1) to review and merge, then publish a new plugin release." >> $env:GITHUB_STEP_SUMMARY
