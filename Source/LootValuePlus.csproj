@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>LootValuePlus</AssemblyName>
+    <PlatformTarget>x64</PlatformTarget>
+    <GameHelperRoot Condition="'$(GameHelperRoot)' == ''">$(MSBuildThisFileDirectory)../../../</GameHelperRoot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS8632</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="GameHelper" HintPath="$(GameHelperRoot)/GameHelper.dll" Private="false" />
+    <Reference Include="GameOffsets" HintPath="$(GameHelperRoot)/GameOffsets.dll" Private="false" />
+    <Reference Include="ImGui.NET" HintPath="$(GameHelperRoot)/ImGui.NET.dll" Private="false" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(GameHelperRoot)/Newtonsoft.Json.dll" Private="false" />
+  </ItemGroup>
+</Project>

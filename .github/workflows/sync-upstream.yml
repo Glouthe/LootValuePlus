@@ -1,0 +1,65 @@
+name: Sync upstream LootValue
+on:
+  schedule:
+    - cron: '20 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: upstream-sync
+jobs:
+  sync:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Merge upstream changes
+        id: sync
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release view --repo Gordin/GameHelper2 --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to determine upstream version' }
+          $branch = "upstream-sync/$tag"
+          $existing = gh pr list --head $branch --state open --json number --jq '.[0].number // empty'
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to check maintenance pull requests' }
+          if ($existing) { exit 0 }
+          python scripts/sync_upstream.py $tag
+          if ($LASTEXITCODE -ne 0) { throw 'Upstream merge requires manual review' }
+          $changes = git status --porcelain
+          if (!$changes) { exit 0 }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+      - name: Verify build
+        if: steps.sync.outputs.tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GAMEHELPER_TAG: ${{ steps.sync.outputs.tag }}
+        run: ./scripts/Build-Release.ps1 -Version 1.0.1 -GameHelperTag $env:GAMEHELPER_TAG -Repository $env:GITHUB_REPOSITORY
+      - name: Open maintenance pull request
+        if: steps.sync.outputs.tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GAMEHELPER_TAG: ${{ steps.sync.outputs.tag }}
+        run: |
+          $branch = "upstream-sync/$env:GAMEHELPER_TAG"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Source Localization UpstreamBaseline
+          git commit -m "Sync LootValue from $env:GAMEHELPER_TAG"
+          if ($LASTEXITCODE -ne 0) { throw 'Commit failed' }
+          git push origin "HEAD:refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { throw 'Push failed; check existing upstream sync branch' }
+          $existing = gh pr list --head $branch --json number --jq '.[0].number // empty'
+          if (!$existing) {
+            gh pr create --head $branch --title "Sync LootValue from $env:GAMEHELPER_TAG" --body 'Upstream source merged and built against the new GameHelper release. Review and test before publishing an updated plugin release.'
+            if ($LASTEXITCODE -ne 0) { throw 'Pull request creation failed' }
+          }
