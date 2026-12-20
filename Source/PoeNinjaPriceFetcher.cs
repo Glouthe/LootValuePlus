@@ -65,7 +65,7 @@ public static class PoeNinjaPriceFetcher
 
 	private const string ScoutApiBaseUrl = "https://api.poe2scout.com/poe2";
 
-	private const int CacheSchemaVersion = 3;
+	private const int CacheSchemaVersion = 4;
 
 	private static readonly string[] ScoutCurrencyCategories = new string[17]
 	{
@@ -451,7 +451,7 @@ public static class PoeNinjaPriceFetcher
 		return (preservePrecision ? value : Math.Round(value, displayCurrency is 1 or 2 ? 1 : 3), currency);
 	}
 
-	public static PoeNinjaPrice? GetPrice(string itemName, IReadOnlyList<string>? mods = null, string? internalPathBasename = null, string? fullItemPath = null, string? scoutText = null)
+	public static PoeNinjaPrice? GetPrice(string itemName, IReadOnlyList<string>? mods = null, string? internalPathBasename = null, string? fullItemPath = null, string? scoutText = null, string? itemRarity = null)
 	{
 		if (string.IsNullOrWhiteSpace(itemName) && string.IsNullOrWhiteSpace(internalPathBasename) && string.IsNullOrWhiteSpace(scoutText) && (mods == null || mods.Count == 0))
 		{
@@ -459,6 +459,14 @@ public static class PoeNinjaPriceFetcher
 		}
 		lock (Gate)
 		{
+			if (!string.Equals(itemRarity, "Unique", StringComparison.OrdinalIgnoreCase) &&
+				(TabletPricePolicy.IsBaseName(itemName) || TabletPricePolicy.IsTabletPath(fullItemPath)))
+			{
+				string tabletName = itemName;
+				if (!TabletPricePolicy.IsBaseName(tabletName) && internalPathBasename != null &&
+					TryResolveDisplayNameCore(internalPathBasename, out string resolved)) tabletName = resolved;
+				return LookupTabletPrice(tabletName, itemRarity);
+			}
 			string? currencyName = GetExactCurrencyName(itemName, internalPathBasename, fullItemPath);
 			if (currencyName != null)
 			{
@@ -501,6 +509,7 @@ public static class PoeNinjaPriceFetcher
 		}
 		lock (Gate)
 		{
+			if (TabletPricePolicy.IsBaseName(name)) return LookupTabletPrice(name, null);
 			string? currencyName = GetExactCurrencyName(name, null, null);
 			if (currencyName != null)
 			{
@@ -520,6 +529,12 @@ public static class PoeNinjaPriceFetcher
 			}
 			return null;
 		}
+	}
+
+	private static PoeNinjaPrice? LookupTabletPrice(string name, string? rarity)
+	{
+		return TabletPricePolicy.TryGetPrice(flatPricesChaos, name, rarity, out double price, out bool estimated)
+			? FromChaos(price, estimated) : null;
 	}
 
 	private static string? GetExactCurrencyName(string name, string? basename, string? path)
@@ -752,7 +767,7 @@ public static class PoeNinjaPriceFetcher
 		return Regex.Replace(mod.ToLowerInvariant(), "\\s+", " ").Trim();
 	}
 
-	private static PoeNinjaPrice? FromChaos(double chaosValue)
+	private static PoeNinjaPrice? FromChaos(double chaosValue, bool estimated = false)
 	{
 		if (!double.IsFinite(chaosValue) || chaosValue <= 0)
 		{
@@ -761,6 +776,7 @@ public static class PoeNinjaPriceFetcher
 		PoeNinjaPrice poeNinjaPrice = new PoeNinjaPrice
 		{
 			PriceChaos = chaosValue,
+			IsEstimated = estimated,
 			ChaosPerExalted = chaosPerExalted,
 			ChaosPerDivine = chaosPerDivine
 		};
@@ -859,7 +875,7 @@ public static class PoeNinjaPriceFetcher
 				}
 				if (!providerResult.Complete && retainPrevious && source == publishedSource)
 				{
-					RetainMissingPrices(flat, flatPricesChaos);
+					RetainMissingPrices(flat, flatPricesChaos.Where(entry => !TabletPricePolicy.IsKey(entry.Key)));
 					RetainMissingPrices(uniques, uniqueListingsByName);
 					RetainMissingPrices(pathNames, pathBasenameToItemName);
 				}
@@ -891,7 +907,7 @@ public static class PoeNinjaPriceFetcher
 		}
 	}
 
-	internal static void RetainMissingPrices<T>(Dictionary<string, T> current, Dictionary<string, T> previous)
+	internal static void RetainMissingPrices<T>(Dictionary<string, T> current, IEnumerable<KeyValuePair<string, T>> previous)
 	{
 		foreach (var entry in previous) current.TryAdd(entry.Key, entry.Value);
 	}
@@ -1307,7 +1323,7 @@ public static class PoeNinjaPriceFetcher
 		string[] ninjaStashTypes = NinjaStashTypes;
 		foreach (string text in ninjaStashTypes)
 		{
-			exChaos = await FetchNinjaStashApi("https://poe.ninja/poe2/api/economy/stash/current/item/overview?league=" + leagueParam + "&type=" + text, flat, pathNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
+			exChaos = await FetchNinjaStashApi("https://poe.ninja/poe2/api/economy/stash/current/item/overview?league=" + leagueParam + "&type=" + text, text == "PrecursorTablets", flat, pathNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
 			if (health.FailedRepeatedly)
 			{
 				break;
@@ -1387,7 +1403,7 @@ public static class PoeNinjaPriceFetcher
 		return new RatePair(divChaos, exChaos);
 	}
 
-	private static async Task<double> FetchNinjaStashApi(string url, Dictionary<string, double> flat, Dictionary<string, string> pathNames, double divChaos, double exChaos, ProviderFetchState health)
+	private static async Task<double> FetchNinjaStashApi(string url, bool isTablets, Dictionary<string, double> flat, Dictionary<string, string> pathNames, double divChaos, double exChaos, ProviderFetchState health)
 	{
 		try
 		{
@@ -1415,9 +1431,18 @@ public static class PoeNinjaPriceFetcher
 					if (!string.IsNullOrEmpty(text2) && !(num2 <= 0.0))
 					{
 						double price = PrimaryValueToChaos(num2, primaryCurrency, rates.DivChaos, rates.ExChaos);
+						string iconUrl = item["icon"]?.ToString() ?? item["image"]?.ToString();
+						if (isTablets)
+						{
+							string tabletName = TabletPricePolicy.IsBaseName(baseType) ? baseType : text2;
+							IndexPathName(pathNames, ExtractIconBasename(iconUrl), tabletName);
+							string? tabletKey = TabletPricePolicy.Key(tabletName, item["variant"]?.ToString());
+							if (tabletKey != null && TabletPricePolicy.IsReliable(item) && double.IsFinite(price) && price > 0)
+								flat[tabletKey] = price;
+							continue;
+						}
 						string key = BuildStashCacheKey(text2, baseType);
 						AddFlatPrice(flat, key, price);
-						string iconUrl = item["icon"]?.ToString() ?? item["image"]?.ToString();
 						IndexPathName(pathNames, ExtractIconBasename(iconUrl), text2);
 					}
 				}

@@ -5,6 +5,7 @@ public class PoeNinjaPrice
 	public double Price { get; set; }
 
 	public double PriceChaos { get; set; }
+	internal bool IsEstimated { get; init; }
 
 	internal double ChaosPerExalted { get; init; }
 
@@ -14,6 +15,7 @@ public class PoeNinjaPrice
 	{
 		Price = Price * quantity,
 		PriceChaos = PriceChaos * quantity,
+		IsEstimated = IsEstimated,
 		ChaosPerExalted = ChaosPerExalted,
 		ChaosPerDivine = ChaosPerDivine
 	};

@@ -18,3 +18,8 @@ The daily Sync upstream LootValue workflow tracks stable Gordin/GameHelper2 rele
 
 
 
+
+## Tablet pricing
+
+Precursor tablets use rarity-specific prices from poe.ninja. Listings with fewer than 20 active offers or fewer than three historical samples are excluded. Thin-market spikes are rejected. If a normal tablet lacks a reliable price, its magic or rare base estimate is marked with ~; missing magic and rare prices are omitted. Name-only tablet labels use a conservative estimated price. The same pricing is used in stash and backpack totals.
+

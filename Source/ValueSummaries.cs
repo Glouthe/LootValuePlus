@@ -17,7 +17,7 @@ namespace LootValuePlus;
 
 public sealed partial class LootValuePlusCore
 {
-	private sealed record ValuedStack(string Name, int Quantity, double Chaos);
+	private sealed record ValuedStack(string Name, int Quantity, double Chaos, bool Estimated);
 	private sealed record ContainerValue(int Count, ValuedStack[] Items, string Source)
 	{
 		internal double TotalChaos => Items.Sum(item => item.Chaos);
@@ -221,7 +221,7 @@ public sealed partial class LootValuePlusCore
 			Item? item = ReadFreshItem(address);
 			if (item != null && TryGetMarketPrice(item, out PoeNinjaPrice price, out string name, out int quantity, out _)
 				&& double.IsFinite(price.PriceChaos) && price.PriceChaos > 0)
-				priced.Add(new(name, quantity, price.PriceChaos));
+				priced.Add(new(name, quantity, price.PriceChaos, price.IsEstimated));
 		}
 		return new(addresses.Count, priced.OrderByDescending(item => item.Chaos).ToArray(), source);
 	}
@@ -302,9 +302,10 @@ public sealed partial class LootValuePlusCore
 		bool availableValue = value.Count >= 0 && PoeNinjaPriceFetcher.LoadedItemCount > 0;
 		if (availableValue)
 		{
-			if (settings.ShowExalted) totals.Add(SummaryPrice(value.TotalChaos, 1));
-			if (settings.ShowChaos) totals.Add(SummaryPrice(value.TotalChaos, 2));
-			if (settings.ShowDivine) totals.Add(SummaryPrice(value.TotalChaos, 0));
+			string prefix = value.Items.Any(item => item.Estimated) ? "~" : "";
+			if (settings.ShowExalted) totals.Add(prefix + SummaryPrice(value.TotalChaos, 1));
+			if (settings.ShowChaos) totals.Add(prefix + SummaryPrice(value.TotalChaos, 2));
+			if (settings.ShowDivine) totals.Add(prefix + SummaryPrice(value.TotalChaos, 0));
 		}
 		else totals.Add(value.Count < 0 ? value.Source : "Market data unavailable");
 		var top = value.Items.Take(Math.Clamp(settings.TopCount, 0, 20)).ToArray();
@@ -334,7 +335,7 @@ public sealed partial class LootValuePlusCore
 			Write("MOST VALUABLE", accent);
 			foreach (ValuedStack item in top)
 			{
-				string price = SummaryPrice(item.Chaos, Math.Clamp(settings.TopCurrency, 0, 2));
+				string price = (item.Estimated ? "~" : "") + SummaryPrice(item.Chaos, Math.Clamp(settings.TopCurrency, 0, 2));
 				float right = pos.X + width - padding - ImGui.CalcTextSize(price).X * fontSize / ImGui.GetFontSize();
 				string name = (settings.ShowQuantity && item.Quantity > 1 ? $"{item.Quantity}x " : "") + item.Name;
 				float available = right - at.X - 10;

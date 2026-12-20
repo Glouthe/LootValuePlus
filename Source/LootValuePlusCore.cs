@@ -737,7 +737,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		(double Value, string Currency) displayPrice = PoeNinjaPriceFetcher.GetDisplayPrice(price2, Settings.DisplayCurrency);
 		double item2 = displayPrice.Value;
 		string item3 = displayPrice.Currency;
-		chipText = FormatValue(item2, item3);
+		chipText = (price2.IsEstimated ? "~" : "") + FormatValue(item2, item3);
 		highlight = item >= (double)Settings.HighlightMinEx;
 		color = ImGui.ColorConvertFloat4ToU32(highlight ? Settings.HighlightColor : Settings.TextColor);
 		return true;
@@ -971,7 +971,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		(double Value, string Currency) displayPrice = PoeNinjaPriceFetcher.GetDisplayPrice(price2, Settings.DisplayCurrency, preservePrecision: !applyMinimum);
 		double item2 = displayPrice.Value;
 		string item3 = displayPrice.Currency;
-		text = FormatValue(item2, item3, showSmallValues: !applyMinimum);
+		text = (price2.IsEstimated ? "~" : "") + FormatValue(item2, item3, showSmallValues: !applyMinimum);
 		highlight = item >= (double)Settings.HighlightMinEx;
 		color = ImGui.ColorConvertFloat4ToU32(highlight ? Settings.HighlightColor : Settings.TextColor);
 		return true;
@@ -1468,7 +1468,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		(double Value, string Currency) displayPrice = PoeNinjaPriceFetcher.GetDisplayPrice(price2, Settings.DisplayCurrency, preservePrecision: reward);
 		valueEx = PoeNinjaPriceFetcher.GetDisplayPrice(price2, 1, preservePrecision: reward).Value;
 		string text5 = includeUniqueName && rarity == Rarity.Unique && Settings.RevealUnidentifiedUniques ? text3 + " — " : string.Empty;
-		label = text5 + FormatValue(displayPrice.Value, displayPrice.Currency, showSmallValues: reward);
+		label = text5 + (price2.IsEstimated ? "~" : "") + FormatValue(displayPrice.Value, displayPrice.Currency, showSmallValues: reward);
 		return true;
 	}
 
@@ -1510,7 +1510,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		PoeNinjaPrice price = reward && identifiedUnique && modLines.Count == 0
 			? PoeNinjaPriceFetcher.GetNamedRewardPrice(text3)
 			: PoeNinjaPriceFetcher.GetPrice(text3, modLines, internalPathBasename, text2,
-				scoutText: reward && identifiedUnique ? text3 : null);
+				scoutText: reward && identifiedUnique ? text3 : null, itemRarity: rarity.ToString());
 		if (price == null)
 		{
 			return false;
