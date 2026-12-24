@@ -494,10 +494,13 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 
 	public override void DrawUI()
 	{
-		if (Core.States.GameCurrentState != GameStateTypes.InGameState)
+		bool inGame = Core.States.GameCurrentState == GameStateTypes.InGameState;
+		if (!inGame || !Core.Process.Foreground)
 		{
-			return;
+			stashHotkey.Suspend();
+			backpackHotkey.Suspend();
 		}
+		if (!inGame) return;
 		PoeNinjaPriceFetcher.Configure(Settings.PriceSource, Settings.League ?? string.Empty, Settings.RefreshIntervalMin);
 		PoeNinjaPriceFetcher.RefreshIfNeeded();
 		if (Settings.DiagnosticsMode)

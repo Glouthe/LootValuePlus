@@ -96,6 +96,13 @@ public sealed class LootValuePlusSettings : IPSettings
 	}
 }
 
+public enum SummaryVisibilityMode
+{
+	Always,
+	Toggle,
+	Hold
+}
+
 public sealed class ValueSummarySettings
 {
 	internal const float DefaultStashX = 34.6f;
@@ -103,6 +110,8 @@ public sealed class ValueSummarySettings
 	internal const float DefaultY = 72f;
 	internal const int DefaultBackgroundAlpha = 169;
 	public bool Enabled = true;
+	public SummaryVisibilityMode VisibilityMode = SummaryVisibilityMode.Always;
+	public int VisibilityKey;
 	public bool ShowBackground = true;
 	public bool ShowExalted = true;
 	public bool ShowChaos = true;

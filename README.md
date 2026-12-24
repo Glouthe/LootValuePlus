@@ -43,6 +43,8 @@ Market data describes comparable listed items and changes over time. Unusual mod
 
 Open **Container value summaries** in LootValuePlus settings. The **Active stash tab** and **Backpack** panels can be configured independently.
 
+- Set **Show panel** separately for each summary. **Always visible** follows the open container. **Toggle** starts hidden and switches on each press. **Hold** shows the summary while you hold its key.
+- Choose a **Keybind** for Toggle or Hold. Assign the same key to control both panels together or pick different keys. For example, leave the stash on **Always visible** and use **Hold** with **Mouse 4** for the backpack. The key also reaches the game.
 - Show Exalted, Chaos and Divine totals in any combination.
 - Choose how many of the most valuable items to list (0–20), the ranking display currency and whether to show stack quantities.
 - Display the number of priced items out of the total.

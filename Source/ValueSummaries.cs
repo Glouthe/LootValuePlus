@@ -22,6 +22,8 @@ public sealed partial class LootValuePlusCore
 	{
 		internal double TotalChaos => Items.Sum(item => item.Chaos);
 	}
+	private readonly SummaryHotkey stashHotkey = new();
+	private readonly SummaryHotkey backpackHotkey = new();
 	private ContainerValue? stashValue, inventoryValue;
 	private DateTime nextStashValue, nextInventoryValue, summaryPriceTime;
 	private nint summaryLeft, summaryRight, summaryArea;
@@ -32,6 +34,8 @@ public sealed partial class LootValuePlusCore
 	private readonly Dictionary<Type, Delegate> summaryVectors = new();
 	private void ClearValueSummaries()
 	{
+		stashHotkey.Reset();
+		backpackHotkey.Reset();
 		stashValue = inventoryValue = null;
 		summaryLeft = summaryRight = summaryArea = 0;
 		nextStashValue = nextInventoryValue = DateTime.MinValue;
@@ -52,10 +56,31 @@ public sealed partial class LootValuePlusCore
 		ImGui.TreePop();
 	}
 
-	private static void DrawSummarySettings(string title, ValueSummarySettings settings, float defaultX)
+	private string summaryKeyFilter = string.Empty;
+
+	private void DrawSummarySettings(string title, ValueSummarySettings settings, float defaultX)
 	{
 		ImGui.PushID(title);
 		ImGui.Checkbox("Enable " + title, ref settings.Enabled);
+		int mode = (int)settings.VisibilityMode;
+		if (ImGui.Combo("Show panel", ref mode, SummaryHotkey.Modes, SummaryHotkey.Modes.Length))
+			settings.VisibilityMode = (SummaryVisibilityMode)mode;
+		if (settings.VisibilityMode != SummaryVisibilityMode.Always)
+		{
+			if (ImGui.BeginCombo("Keybind", SummaryHotkey.KeyName(settings.VisibilityKey)))
+			{
+				if (ImGui.IsWindowAppearing()) summaryKeyFilter = string.Empty;
+				ImGui.SetNextItemWidth(-1);
+				ImGui.InputTextWithHint("##filter", "Search keys", ref summaryKeyFilter, 48);
+				foreach (var (code, label) in SummaryHotkey.Options)
+				{
+					if (!label.Contains(summaryKeyFilter, StringComparison.OrdinalIgnoreCase)) continue;
+					if (ImGui.Selectable(label, settings.VisibilityKey == code)) settings.VisibilityKey = code;
+				}
+				ImGui.EndCombo();
+			}
+			if (settings.VisibilityKey == 0) ImGui.TextDisabled("Select a key to show this panel.");
+		}
 		if (ImGui.TreeNode("Customize##summary"))
 		{
 			ImGui.Checkbox("Exalted", ref settings.ShowExalted);
@@ -117,15 +142,21 @@ public sealed partial class LootValuePlusCore
 		Settings.InventorySummary ??= new ValueSummarySettings { XPercent = ValueSummarySettings.DefaultBackpackX };
 		var game = Core.States.InGameStateObject;
 		var ui = game.GameUi;
-		if ((!Settings.StashSummary.Enabled && !Settings.InventorySummary.Enabled) || ui.Address == 0
+		bool usesKeys = Settings.StashSummary.VisibilityMode != SummaryVisibilityMode.Always
+			|| Settings.InventorySummary.VisibilityMode != SummaryVisibilityMode.Always;
+		bool allowInput = usesKeys && ui.Address != 0 && Core.Process.Foreground
+			&& !Core.IsSettingsMenuOpen && !ui.ChatParent.IsChatActive;
+		bool showStash = stashHotkey.IsVisible(Settings.StashSummary, allowInput);
+		bool showBackpack = backpackHotkey.IsVisible(Settings.InventorySummary, allowInput);
+		if ((!showStash && !showBackpack) || ui.Address == 0
 			|| ui.CurrencyExchangePanel.IsVisible || ui.WorldMapPanel.IsVisible || !EnsureReflection())
 		{
 			stashValue = inventoryValue = null;
 			summaryLeft = summaryRight = summaryArea = 0;
 			return;
 		}
-		var left = Settings.StashSummary.Enabled && ui.LeftPanel.IsVisible ? ui.LeftPanel.Address : 0;
-		var right = Settings.InventorySummary.Enabled && ui.RightPanel.IsVisible ? ui.RightPanel.Address : 0;
+		var left = showStash && ui.LeftPanel.IsVisible ? ui.LeftPanel.Address : 0;
+		var right = showBackpack && ui.RightPanel.IsVisible ? ui.RightPanel.Address : 0;
 		var area = game.CurrentAreaInstance;
 		DateTime now = DateTime.UtcNow;
 		if (summaryArea != area.Address || summaryPriceTime != PoeNinjaPriceFetcher.LastFetchUtc)
