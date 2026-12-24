@@ -7,3 +7,4 @@ config/
 price_cache.json
 
 /dist/
+__pycache__/

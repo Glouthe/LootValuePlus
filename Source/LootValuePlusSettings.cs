@@ -10,6 +10,12 @@ public sealed class LootValuePlusSettings : IPSettings
 
 	public bool ShowStashOverlay = true;
 
+	public bool ShowShopOverlay = true;
+
+	public bool CompactValues = true;
+
+	public float MinStashTotalEx;
+
 	public bool ShowInventoryOverlay;
 	public ValueSummarySettings StashSummary = new() { XPercent = ValueSummarySettings.DefaultStashX };
 	public ValueSummarySettings InventorySummary = new() { XPercent = ValueSummarySettings.DefaultBackpackX };

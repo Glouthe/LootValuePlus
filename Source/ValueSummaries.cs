@@ -45,6 +45,8 @@ public sealed partial class LootValuePlusCore
 		Settings.StashSummary ??= new ValueSummarySettings { XPercent = ValueSummarySettings.DefaultStashX };
 		Settings.InventorySummary ??= new ValueSummarySettings { XPercent = ValueSummarySettings.DefaultBackpackX };
 		if (!ImGui.TreeNode("Container value summaries##LootValuePlus")) return;
+		ImGui.InputFloat(PluginText.Label("settings.min_stash_total", "Minimum stash tab total (ex)", "LootValuePlusMinStashTotal"), ref Settings.MinStashTotalEx, 1, 100, "%.2f");
+		Settings.MinStashTotalEx = Math.Max(0, Settings.MinStashTotalEx);
 		DrawSummarySettings("Active stash tab", Settings.StashSummary, ValueSummarySettings.DefaultStashX);
 		DrawSummarySettings("Backpack", Settings.InventorySummary, ValueSummarySettings.DefaultBackpackX);
 		ImGui.TreePop();
@@ -177,7 +179,9 @@ public sealed partial class LootValuePlusCore
 				if (updateRight) inventoryValue = null;
 			}
 		}
-		if (left != 0 && stashValue != null) DrawSummaryPanel("STASH VALUE", stashValue, Settings.StashSummary);
+		if (left != 0 && stashValue != null && (Settings.MinStashTotalEx <= 0 ||
+			PoeNinjaPriceFetcher.GetDisplayPrice(new PoeNinjaPrice { PriceChaos = stashValue.TotalChaos }, 1, true).Value >= Settings.MinStashTotalEx))
+			DrawSummaryPanel("STASH VALUE", stashValue, Settings.StashSummary);
 		if (right != 0 && inventoryValue != null) DrawSummaryPanel("BACKPACK VALUE", inventoryValue, Settings.InventorySummary);
 	}
 
@@ -284,13 +288,13 @@ public sealed partial class LootValuePlusCore
 		return ((Func<StdVector, T[]>)reader)(vector);
 	}
 
-	private static string SummaryPrice(double chaos, int currency)
+	private string SummaryPrice(double chaos, int currency)
 	{
 		var value = PoeNinjaPriceFetcher.GetDisplayPrice(new PoeNinjaPrice { PriceChaos = chaos }, currency, preservePrecision: true);
 		return FormatValue(value.Value, value.Currency, showSmallValues: true);
 	}
 
-	private static void DrawSummaryPanel(string title, ContainerValue value, ValueSummarySettings settings)
+	private void DrawSummaryPanel(string title, ContainerValue value, ValueSummarySettings settings)
 	{
 		Vector2 screen = ImGui.GetIO().DisplaySize;
 		if (screen.X < 200 || screen.Y < 200) return;

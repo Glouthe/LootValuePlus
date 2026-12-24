@@ -227,7 +227,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 
 	private MethodInfo? readIntPtrMethod;
 
-	private readonly HashSet<string> groundTagNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+	private readonly Dictionary<string, List<int>> groundDropsByName = new(StringComparer.OrdinalIgnoreCase);
 
 	private SlotScanReport leftSlotReport = new SlotScanReport(IntPtr.Zero);
 
@@ -371,7 +371,9 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		readUiOffsetMethod = null;
 		readStdVectorMethod = null;
 		readIntPtrMethod = null;
-		groundTagNames.Clear();
+		groundDropsByName.Clear();
+		cachedShopSlots.Clear();
+		cachedShopGridAddress = 0;
 		cachedLeftSlots.Clear();
 		cachedRightSlots.Clear();
 		cachedLeftPanelAddress = IntPtr.Zero;
@@ -402,6 +404,8 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		ImGui.Checkbox(PluginText.Label("settings.show_overlay", "Show value over ground items", "LootValuePlusShowOverlay"), ref Settings.ShowOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.anchor_to_loot_tags", "Anchor to loot labels (no overlap when items pile up)", "LootValuePlusAnchorToLootTags"), ref Settings.AnchorToLootTags);
 		ImGui.Checkbox(PluginText.Label("settings.show_stash_overlay", "Show value over stash items", "LootValuePlusShowStashOverlay"), ref Settings.ShowStashOverlay);
+		ImGui.Checkbox(PluginText.Label("settings.compact_values", "Abbreviate thousands (1k)", "LootValuePlusCompactValues"), ref Settings.CompactValues);
+		ImGui.Checkbox(PluginText.Label("settings.show_shop_overlay", "Show value over shop items", "LootValuePlusShowShopOverlay"), ref Settings.ShowShopOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.show_inventory_overlay", "Show value over inventory items", "LootValuePlusShowInventoryOverlay"), ref Settings.ShowInventoryOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.show_ritual_overlay", "Show value over Ritual rewards", "LootValuePlusShowRitualOverlay"), ref Settings.ShowRitualOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.show_runeshape_overlay", "Show values in Runeshape Combinations and Runeshape Tome", "LootValuePlusShowRuneshapeOverlay"), ref Settings.ShowRuneshapeOverlay);
@@ -527,7 +531,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			}
 			DrawLabels();
 		}
-		if (Settings.ShowStashOverlay || Settings.ShowInventoryOverlay || Settings.ShowRitualOverlay || Settings.ShowSlotDebugInfo)
+		if (Settings.ShowStashOverlay || Settings.ShowShopOverlay || Settings.ShowInventoryOverlay || Settings.ShowRitualOverlay || Settings.ShowSlotDebugInfo)
 		{
 			DrawItemSlotValues();
 		}
@@ -649,98 +653,264 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 	private void ScanLootTags()
 	{
 		cachedTagChips.Clear();
-		RefreshGroundTagNames();
-		ImportantUiElements gameUi = Core.States.InGameStateObject.GameUi;
-		nint address = gameUi.Address;
-		nint address2 = gameUi.LeftPanel.Address;
-		nint address3 = gameUi.RightPanel.Address;
-		if (address == IntPtr.Zero || readUiOffsetMethod == null || readStdVectorMethod == null)
+		var drops = CollectGroundDrops();
+		if (drops.Count == 0 || groundDropsByName.Count == 0)
 		{
+			trackTag.Clear();
 			return;
 		}
-		Queue<nint> queue = new Queue<nint>();
-		HashSet<nint> hashSet = new HashSet<nint>();
-		queue.Enqueue(address);
-		while (queue.Count > 0 && hashSet.Count < 20000)
+
+		var gameUi = Core.States.InGameStateObject.GameUi;
+		var root = gameUi.Address;
+		var leftPanel = gameUi.LeftPanel.Address;
+		var rightPanel = gameUi.RightPanel.Address;
+		var chatParent = gameUi.ChatParent.Address;
+		if (root == IntPtr.Zero || readUiOffsetMethod == null || readStdVectorMethod == null) return;
+
+		var candidates = new List<TagCandidate>();
+		var queue = new Queue<IntPtr>();
+		var visited = new HashSet<IntPtr>();
+		queue.Enqueue(root);
+		while (queue.Count > 0 && visited.Count < 20000)
 		{
-			nint num = queue.Dequeue();
-			if (num == IntPtr.Zero || !hashSet.Add(num) || (num != address && (num == address2 || num == address3)) || !(readUiOffsetMethod.Invoke(handleObj, new object[1] { num }) is UiElementBaseOffset uiElementBaseOffset) || (num != address && !UiElementBaseFuncs.IsVisibleChecker(uiElementBaseOffset.Flags)))
+			var el = queue.Dequeue();
+			if (el == IntPtr.Zero || !visited.Add(el)) continue;
+			// Stash, inventory, vendor, chat, and other panel subtrees cannot contain ground loot labels.
+			if (el != root && (el == leftPanel || el == rightPanel || el == chatParent)) continue;
+			if (readUiOffsetMethod.Invoke(handleObj, new object[] { el }) is not UiElementBaseOffset off) continue;
+			if (el != root && !UiElementBaseFuncs.IsVisibleChecker(off.Flags)) continue;
+
+			if (readStdVectorMethod.Invoke(handleObj, new object[] { off.ChildrensPtr }) is IntPtr[] kids)
 			{
-				continue;
+				foreach (var k in kids) queue.Enqueue(k);
 			}
-			if (readStdVectorMethod.Invoke(handleObj, new object[1] { uiElementBaseOffset.ChildrensPtr }) is nint[] array)
-			{
-				nint[] array2 = array;
-				foreach (nint item in array2)
-				{
-					queue.Enqueue(item);
-				}
-			}
-			string text = UiElementBase.ReadLabelText(num);
-			if (text.Length >= 3)
-			{
-				string text2 = text.Split('\n')[0].Trim();
-				if (text2.Length >= 3 && TryPriceTagText(text2, out string chipText, out uint color, out bool highlight))
-				{
-					cachedTagChips.Add(new TagChip(num, chipText, color, highlight));
-				}
-			}
+
+			var text = UiElementBase.ReadLabelText(el);
+			if (text.Length < 3) continue;
+			var newline = text.IndexOf('\n');
+			var firstLine = (newline < 0 ? text : text[..newline]).Trim();
+			if (firstLine.Length < 3) continue;
+
+			if (!TryParseTagLabel(firstLine, out var count, out var name)) continue;
+			if (!groundDropsByName.ContainsKey(name)) continue;
+			if (!PluginUiElementReflection.TryGetAbsoluteRect(el, out var pos, out var size)) continue;
+			if (size.X <= 0f || pos == Vector2.Zero) continue;
+
+			candidates.Add(new TagCandidate(el, name, count, pos + (size * 0.5f)));
 		}
-		if (trackTag.Count <= 0)
+
+		MatchLootTagCandidates(candidates, drops, cachedTagChips);
+
+		// Drop tracker state for labels that are gone (item picked up / left the area).
+		if (trackTag.Count > 0)
 		{
-			return;
+			var live = new HashSet<IntPtr>(cachedTagChips.Count);
+			foreach (var c in cachedTagChips) live.Add(c.ElementAddress);
+			trackTag.Keys.Where(k => !live.Contains(k)).ToList().ForEach(k => trackTag.Remove(k));
 		}
-		HashSet<nint> live = new HashSet<nint>(cachedTagChips.Count);
-		foreach (TagChip cachedTagChip in cachedTagChips)
-		{
-			live.Add(cachedTagChip.ElementAddress);
-		}
-		trackTag.Keys.Where((nint k) => !live.Contains(k)).ToList().ForEach((nint k) =>
-		{
-			trackTag.Remove(k);
-		});
 	}
 
-	private bool TryPriceTagText(string text, out string chipText, out uint color, out bool highlight)
+	private static bool TryParseTagLabel(string text, out int count, out string name)
 	{
-		chipText = string.Empty;
-		color = 0u;
-		highlight = false;
-		int result = 1;
-		string text2 = text;
-		Match match = Regex.Match(text, "^(\\d+)\\s*x\\s+(.+)$", RegexOptions.IgnoreCase);
-		if (match.Success)
+		count = 1;
+		name = text;
+		var m = Regex.Match(text, @"^(\d+)\s*x\s+(.+)$", RegexOptions.IgnoreCase);
+		if (m.Success)
 		{
-			int.TryParse(match.Groups[1].Value, out result);
-			text2 = match.Groups[2].Value;
+			if (!int.TryParse(m.Groups[1].Value, out count) || count < 1)
+			{
+				count = 1;
+			}
+
+			name = m.Groups[2].Value;
 		}
-		text2 = text2.Trim();
-		if (text2.Length < 3)
+
+		name = name.Trim();
+		return name.Length >= 3;
+	}
+
+	/// <summary>Collects all live ground WorldItem entities (both priced and unpriced) along with
+	/// their match names, stack counts, and projected screen positions for 1-to-1 label pairing.</summary>
+	private List<GroundDrop> CollectGroundDrops()
+	{
+		groundDropsByName.Clear();
+		var drops = new List<GroundDrop>();
+		var area = Core.States.InGameStateObject.CurrentAreaInstance;
+		var world = Core.States.InGameStateObject.CurrentWorldInstance;
+
+		foreach (var entity in area.AwakeEntities.Values)
 		{
-			return false;
+			if (!entity.TryGetComponent<WorldItem>(out var worldItem) || worldItem.ItemEntityAddress == IntPtr.Zero) continue;
+			var screenPos = entity.TryGetComponent<Render>(out var render)
+				? world.WorldToScreen(render.WorldPosition, render.TerrainHeight)
+				: Vector2.Zero;
+
+			if (screenPos == Vector2.Zero || !float.IsFinite(screenPos.X) || !float.IsFinite(screenPos.Y)) continue;
+			var item = ReadFreshItem(worldItem.ItemEntityAddress);
+			if (item == null) continue;
+
+			var matchNames = new List<string>(3);
+			var baseName = string.Empty;
+			if (item.TryGetComponent<Base>(out var baseComp) && !string.IsNullOrWhiteSpace(baseComp.BaseItemName))
+			{
+				baseName = baseComp.BaseItemName.Trim();
+				AddGroundMatchName(matchNames, baseName);
+			}
+
+			var rarity = item.TryGetComponent<Mods>(out var mods) ? mods.Rarity : Rarity.Normal;
+			if (rarity == Rarity.Unique && item.TryGetComponent<RenderItem>(out var renderItem))
+			{
+				var artBasename = ExtractArtBasename(renderItem.ResourcePath);
+				if (TryResolveUniqueName(artBasename, allowPriceKeyFallback: false, out var uniqueName))
+				{
+					var trimmedUnique = uniqueName.Trim();
+					AddGroundMatchName(matchNames, trimmedUnique);
+
+					// Multi-base uniques (e.g. "Grand Spectrum Ruby") display only the item name
+					// ("Grand Spectrum") on line 1 of an identified ground loot label.
+					if (!string.IsNullOrEmpty(baseName) &&
+						trimmedUnique.EndsWith($" {baseName}", StringComparison.OrdinalIgnoreCase))
+					{
+						var plainUnique = trimmedUnique[..^(baseName.Length + 1)].Trim();
+						if (plainUnique.Length >= 3)
+						{
+							AddGroundMatchName(matchNames, plainUnique);
+						}
+					}
+				}
+			}
+
+			if (matchNames.Count == 0) continue;
+
+			var stack = item.TryGetComponent<Stack>(out var stackComp) && stackComp.Count > 1 ? stackComp.Count : 1;
+			foreach (var name in matchNames)
+			{
+				if (!groundDropsByName.TryGetValue(name, out var indices))
+					groundDropsByName[name] = indices = new List<int>();
+				indices.Add(drops.Count);
+			}
+
+			drops.Add(new GroundDrop(stack, screenPos, item));
 		}
-		if (!groundTagNames.Contains(text2))
+
+		return drops;
+	}
+
+	private static void AddGroundMatchName(List<string> matchNames, string name)
+	{
+		if (!matchNames.Contains(name, StringComparer.OrdinalIgnoreCase))
 		{
-			return false;
+			matchNames.Add(name);
 		}
-		PoeNinjaPrice price = PoeNinjaPriceFetcher.GetPrice(text2);
-		if (price == null)
+	}
+
+	private void MatchLootTagCandidates(
+		IReadOnlyList<TagCandidate> candidates,
+		IReadOnlyList<GroundDrop> drops,
+		List<TagChip> chips)
+	{
+		if (candidates.Count == 0 || drops.Count == 0) return;
+
+		// Prefer a missing chip to pricing a different stack or a filtered nearby drop.
+		var maxDistance = Math.Clamp(ImGui.GetIO().DisplaySize.Y / 6f, 120f, 320f);
+		var nearestDrop = new Nearest[candidates.Count];
+		var nearestLabel = new Nearest[drops.Count];
+		for (var c = 0; c < candidates.Count; c++)
 		{
-			return false;
+			var candidate = candidates[c];
+			if (!groundDropsByName.TryGetValue(candidate.Name, out var indices)) continue;
+			foreach (var d in indices)
+			{
+				var drop = drops[d];
+				if (candidate.Count != drop.StackCount) continue;
+				var distance = Vector2.DistanceSquared(candidate.Center, drop.ScreenPos);
+				if (!(distance <= maxDistance * maxDistance)) continue;
+				nearestDrop[c].Consider(d, distance);
+				nearestLabel[d].Consider(c, distance);
+			}
 		}
-		PoeNinjaPrice price2 = price.ForQuantity(Math.Max(1, result));
-		double item = PoeNinjaPriceFetcher.GetDisplayPrice(price2, 1).Value;
-		if (item < (double)Settings.MinValueEx)
+
+		for (var c = 0; c < candidates.Count; c++)
 		{
-			return false;
+			if (!nearestDrop[c].IsClear) continue;
+			var d = nearestDrop[c].Index;
+			if (!nearestLabel[d].IsClear || nearestLabel[d].Index != c) continue;
+			if (!TryPriceItem(drops[d].Item, out var valueEx, out var label) ||
+				valueEx < Settings.MinValueEx) continue;
+			var highlight = valueEx >= Settings.HighlightMinEx;
+			var color = ImGui.ColorConvertFloat4ToU32(highlight ? Settings.HighlightColor : Settings.TextColor);
+			chips.Add(new TagChip(candidates[c].ElementAddress, label, color, highlight));
 		}
-		(double Value, string Currency) displayPrice = PoeNinjaPriceFetcher.GetDisplayPrice(price2, Settings.DisplayCurrency);
-		double item2 = displayPrice.Value;
-		string item3 = displayPrice.Currency;
-		chipText = (price2.IsEstimated ? "~" : "") + FormatValue(item2, item3);
-		highlight = item >= (double)Settings.HighlightMinEx;
-		color = ImGui.ColorConvertFloat4ToU32(highlight ? Settings.HighlightColor : Settings.TextColor);
-		return true;
+	}
+
+	private readonly struct TagCandidate
+	{
+		public TagCandidate(IntPtr elementAddress, string name, int count, Vector2 center)
+		{
+			this.ElementAddress = elementAddress;
+			this.Name = name;
+			this.Count = count;
+			this.Center = center;
+		}
+
+		public IntPtr ElementAddress { get; }
+
+		public string Name { get; }
+
+		public int Count { get; }
+
+		public Vector2 Center { get; }
+	}
+
+	private readonly record struct GroundDrop(int StackCount, Vector2 ScreenPos, Item Item);
+
+	private struct Nearest
+	{
+		private bool found;
+		private float best;
+		private float second;
+		public int Index { get; private set; }
+
+		// Require mutual nearest neighbours with at least four pixels of separation.
+		public bool IsClear => this.found && MathF.Sqrt(this.second) - MathF.Sqrt(this.best) >= 4f;
+
+		public void Consider(int index, float distanceSquared)
+		{
+			if (!this.found || distanceSquared < this.best)
+			{
+				this.second = this.found ? this.best : float.PositiveInfinity;
+				this.best = distanceSquared;
+				this.Index = index;
+				this.found = true;
+			}
+			else
+			{
+				this.second = MathF.Min(this.second, distanceSquared);
+			}
+		}
+	}
+	private static bool TryResolveUniqueName(string artBasename, bool allowPriceKeyFallback, out string uniqueName)
+	{
+		uniqueName = string.Empty;
+		if (string.IsNullOrWhiteSpace(artBasename)) return false;
+
+		foreach (var key in ArtKeyVariants(artBasename))
+		{
+			if (PoeNinjaPriceFetcher.TryResolveUniqueDisplayName(key, out var resolved) &&
+				!PoeNinjaPriceFetcher.IsGenericLookupName(resolved))
+			{
+				uniqueName = resolved;
+				return true;
+			}
+
+			if (allowPriceKeyFallback && PoeNinjaPriceFetcher.HasPriceDataForName(key))
+			{
+				uniqueName = key;
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private void DrawTagChips()
@@ -788,38 +958,6 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			}
 			catch
 			{
-			}
-		}
-	}
-
-	private void RefreshGroundTagNames()
-	{
-		groundTagNames.Clear();
-		foreach (Entity value in Core.States.InGameStateObject.CurrentAreaInstance.AwakeEntities.Values)
-		{
-			if (!value.TryGetComponent<WorldItem>(out WorldItem component) || component.ItemEntityAddress == IntPtr.Zero)
-			{
-				continue;
-			}
-			Item item = ReadFreshItem(component.ItemEntityAddress);
-			if (item == null)
-			{
-				continue;
-			}
-			if (item.TryGetComponent<Base>(out Base component2) && !string.IsNullOrWhiteSpace(component2.BaseItemName))
-			{
-				groundTagNames.Add(component2.BaseItemName.Trim());
-			}
-			if (!item.TryGetComponent<Mods>(out Mods component3) || component3.Rarity != Rarity.Unique || !item.TryGetComponent<RenderItem>(out RenderItem component4))
-			{
-				continue;
-			}
-			foreach (string item2 in ArtKeyVariants(ExtractArtBasename(component4.ResourcePath)))
-			{
-				if (PoeNinjaPriceFetcher.TryResolveDisplayName(item2, out string displayName) && !PoeNinjaPriceFetcher.IsGenericLookupName(displayName))
-				{
-					groundTagNames.Add(displayName.Trim());
-				}
 			}
 		}
 	}
@@ -977,6 +1115,50 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		return true;
 	}
 
+	private static ReadOnlySpan<int> ShopGridPath => [86, 7, 1, 0, 0];
+
+	private List<SlotInfo> cachedShopSlots = new();
+	private nint cachedShopGridAddress;
+	private SlotScanReport shopSlotReport = new(0);
+
+	private IntPtr ResolveVisibleGrid(IntPtr root, ReadOnlySpan<int> path)
+	{
+		// Hidden windows can retain locally visible tiles. Check every ancestor before drawing.
+		foreach (var index in path)
+		{
+			if (!TryGetVisibleChildren(root, out var children) || index >= children.Length)
+				return IntPtr.Zero;
+			root = children[index];
+		}
+
+		return TryGetVisibleChildren(root, out var tiles) && tiles.Length is > 0 and <= 256
+			? root : IntPtr.Zero;
+	}
+
+	private void ScanOfferGrid(IntPtr grid, ref List<SlotInfo> slots, out SlotScanReport report)
+	{
+		// Validate direct tiles only at the rescan interval, not on every frame.
+		if (TryGetVisibleChildren(grid, out var tiles) &&
+			PluginUiElementReflection.TryGetAbsoluteRect(grid, out var position, out var size))
+		{
+			foreach (var tile in tiles)
+			{
+				var pointer = readIntPtrMethod?.Invoke(handleObj, new object[] { tile + UiElementItemAddressOffset });
+				if (pointer is IntPtr item && item != IntPtr.Zero &&
+					PluginUiElementReflection.TryValidateItemAddress(item, out _, out _))
+				{
+					slots = ScanItemSlots(grid, position, size, out report);
+					return;
+				}
+			}
+		}
+
+		// Hot Reload can add the shop cache to an already running plugin instance.
+		slots ??= new List<SlotInfo>();
+		slots.Clear();
+		report = new SlotScanReport(grid);
+	}
+
 	private void DrawItemSlotValues()
 	{
 		ImportantUiElements gameUi = Core.States.InGameStateObject.GameUi;
@@ -984,13 +1166,17 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		{
 			return;
 		}
-		bool num = Settings.ShowStashOverlay || Settings.ShowSlotDebugInfo;
+		bool scanLeft = Settings.ShowStashOverlay || Settings.ShowSlotDebugInfo;
 		bool flag = Settings.ShowInventoryOverlay || Settings.ShowSlotDebugInfo;
 		bool flag2 = Settings.ShowRitualOverlay || Settings.ShowSlotDebugInfo;
-		nint num2 = ((num && gameUi.LeftPanel.IsVisible) ? gameUi.LeftPanel.Address : IntPtr.Zero);
+		nint num2 = ((scanLeft && gameUi.LeftPanel.IsVisible) ? gameUi.LeftPanel.Address : IntPtr.Zero);
 		nint num3 = ((flag && gameUi.RightPanel.IsVisible) ? gameUi.RightPanel.Address : IntPtr.Zero);
-		if (num2 != cachedLeftPanelAddress || num3 != cachedRightPanelAddress)
+		var shop = (Settings.ShowShopOverlay || Settings.ShowSlotDebugInfo) ? ResolveVisibleGrid(gameUi.Address, ShopGridPath) : 0;
+		// The vendor grid and its parent must not both draw a price over the same item.
+		if (shop != 0) num2 = 0;
+		if (shop != cachedShopGridAddress || num2 != cachedLeftPanelAddress || num3 != cachedRightPanelAddress)
 		{
+			cachedShopGridAddress = shop;
 			cachedLeftPanelAddress = num2;
 			cachedRightPanelAddress = num3;
 			nextSlotScanUtc = DateTime.MinValue;
@@ -999,6 +1185,12 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		if (utcNow >= nextSlotScanUtc)
 		{
 			nextSlotScanUtc = utcNow.AddMilliseconds(Math.Clamp(Settings.SlotRescanIntervalMs, 100, 2000));
+			if (shop != 0) ScanOfferGrid(shop, ref cachedShopSlots, out shopSlotReport);
+			else if (cachedShopSlots.Count != 0 || shopSlotReport.PanelAddress != 0)
+			{
+				cachedShopSlots.Clear();
+				shopSlotReport = new(0);
+			}
 			if (num2 != IntPtr.Zero)
 			{
 				cachedLeftSlots = ScanItemSlots(num2, gameUi.LeftPanel.Position, gameUi.LeftPanel.Size, out leftSlotReport);
@@ -1022,12 +1214,15 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		ScrollFrameState scrollFrameState = GetScrollFrameState(cachedLeftSlots);
 		ScrollFrameState scrollFrameState2 = GetScrollFrameState(cachedRightSlots);
 		ScrollFrameState scrollFrameState3 = GetScrollFrameState(cachedRitualSlots);
-		bool hidePrices = Settings.HideSlotPricesOnHover && (IsAnySlotHovered(cachedLeftSlots, scrollFrameState) || IsAnySlotHovered(cachedRightSlots, scrollFrameState2));
+		var shopScroll = GetScrollFrameState(cachedShopSlots);
+		bool hidePrices = Settings.HideSlotPricesOnHover && (IsAnySlotHovered(cachedLeftSlots, scrollFrameState) || IsAnySlotHovered(cachedRightSlots, scrollFrameState2)
+			|| IsAnySlotHovered(cachedShopSlots, shopScroll) || IsAnySlotHovered(cachedRitualSlots, scrollFrameState3));
+		DrawItemSlots(cachedShopSlots, Settings.ShowShopOverlay, hidePrices, shopScroll);
 		DrawItemSlots(cachedLeftSlots, Settings.ShowStashOverlay, hidePrices, scrollFrameState);
 		DrawItemSlots(cachedRightSlots, Settings.ShowInventoryOverlay, hidePrices, scrollFrameState2);
 		if (flag2 && cachedRitualGridAddress != 0 && PluginUiElementReflection.TryGetAbsoluteRect(cachedRitualGridAddress, out _, out _))
 		{
-			DrawItemSlots(cachedRitualSlots, Settings.ShowRitualOverlay, hidePrices: false, scrollFrameState3);
+			DrawItemSlots(cachedRitualSlots, Settings.ShowRitualOverlay, hidePrices, scrollFrameState3);
 		}
 		if (Settings.ShowSlotDebugInfo)
 		{
@@ -1148,16 +1343,24 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			report.ValidItems++;
 			if (TryPriceItem(item, out double valueEx, out string label, includeUniqueName: false, reward: !applyMinimum))
 			{
-				if (!applyMinimum || valueEx >= Settings.MinValueEx)
+				bool show = !applyMinimum || valueEx >= Settings.MinValueEx;
+				if (show) report.PricedCandidates++;
+				if (show || Settings.HideSlotPricesOnHover)
 				{
-					report.PricedCandidates++;
-					list2.Add(new SlotInfo(num6, position, size, label, scroll2,
+					list2.Add(new SlotInfo(num6, position, size, show ? label : string.Empty, scroll2,
 						fallbackItemAddressOffset != 0 ? elementAddress : 0, selectedOffset,
 						fallbackItemAddressOffset != 0 ? rectAddress : 0));
 				}
 			}
-			else if (!applyMinimum && report.UnpricedSamples.Count < SlotScanReport.MaxSamples)
-				report.UnpricedSamples.Add(item.Path);
+			else
+			{
+				if (!applyMinimum && report.UnpricedSamples.Count < SlotScanReport.MaxSamples)
+					report.UnpricedSamples.Add(item.Path);
+				if (Settings.HideSlotPricesOnHover)
+					list2.Add(new SlotInfo(num6, position, size, string.Empty, scroll2,
+						fallbackItemAddressOffset != 0 ? elementAddress : 0, selectedOffset,
+						fallbackItemAddressOffset != 0 ? rectAddress : 0));
+			}
 		}
 		report.VisibleSlots = list2.Count;
 		return list2;
@@ -1279,6 +1482,8 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			DrawSlotScanReport(PluginText.T("diagnostics.slots.right_panel", "Right panel (inventory)"), rightSlotReport);
 			ImGui.Separator();
 			DrawSlotScanReport(PluginText.T("diagnostics.slots.ritual_rewards", "Ritual rewards"), ritualSlotReport);
+			ImGui.Separator();
+			DrawSlotScanReport(PluginText.T("diagnostics.slots.shop", "Shop items"), shopSlotReport);
 		}
 		ImGui.End();
 	}
@@ -1331,7 +1536,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 					backgroundDrawList.AddRect(liveSlotPosition, liveSlotPosition + liveSlotSize, 4294902015u, 0f, ImDrawFlags.None, 2f);
 					backgroundDrawList.AddText(font, num, liveSlotPosition, uint.MaxValue, $"E: {((IntPtr)slot.ItemAddress).ToInt64():X}");
 				}
-				if (!(!drawPrices | hidePrices))
+				if (drawPrices && !hidePrices && slot.ValueText.Length > 0)
 				{
 					float num3 = ImGui.CalcTextSize(slot.ValueText).X * Settings.SlotFontScale;
 					Vector2 vector = new Vector2(liveSlotPosition.X + Settings.SlotOffsetX, liveSlotPosition.Y + liveSlotSize.Y - num + Settings.SlotOffsetY);
@@ -1343,7 +1548,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		}
 	}
 
-	private static string FormatValue(double value, string currency, bool showSmallValues = false)
+	private string FormatValue(double value, string currency, bool showSmallValues = false)
 	{
 		if (showSmallValues && value > 0 && value < (currency == "divine" ? 0.005 : 0.05))
 		{
@@ -1354,15 +1559,22 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 				_ => "<0.1 ex"
 			};
 		}
-		if (!(currency == "divine"))
+		var suffix = currency switch
 		{
-			if (currency == "chaos")
-			{
-				return value.ToString("0.#", CultureInfo.InvariantCulture) + " c";
-			}
-			return value.ToString("0.#", CultureInfo.InvariantCulture) + " ex";
+			"divine" => " div",
+			"chaos" => " c",
+			_ => " ex",
+		};
+
+		if (Settings.CompactValues && value >= 1000.0)
+		{
+			var flooredThousands = Math.Floor((value / 100.0) + 1e-9) / 10.0;
+			return flooredThousands.ToString("0.#", CultureInfo.InvariantCulture) + "k" + suffix;
 		}
-		return value.ToString("0.00", CultureInfo.InvariantCulture) + " div";
+
+		return currency == "divine"
+			? value.ToString("0.00", CultureInfo.InvariantCulture) + suffix
+			: value.ToString("0.#", CultureInfo.InvariantCulture) + suffix;
 	}
 
 	private static Vector2 Track<TKey>(Dictionary<TKey, Tracked> dict, TKey key, Vector2 measure, int rate) where TKey : notnull
@@ -1488,29 +1700,16 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		string internalPathBasename = (text2.Contains('/') ? text2.Substring(text2.LastIndexOf('/') + 1) : text2);
 		string text3 = obj;
 		bool identifiedUnique = false;
-		if (rarity == Rarity.Unique && !string.IsNullOrEmpty(text))
+		if (rarity == Rarity.Unique && TryResolveUniqueName(text, true, out var uniqueName))
 		{
-			foreach (string item5 in ArtKeyVariants(text))
-			{
-				if (PoeNinjaPriceFetcher.TryResolveDisplayName(item5, out string displayName) && !PoeNinjaPriceFetcher.IsGenericLookupName(displayName))
-				{
-					text3 = displayName;
-					identifiedUnique = true;
-					break;
-				}
-				if (PoeNinjaPriceFetcher.HasPriceDataForName(item5))
-				{
-					text3 = item5;
-					identifiedUnique = true;
-					break;
-				}
-			}
+			text3 = uniqueName;
+			identifiedUnique = true;
 		}
 		List<string> modLines = ItemModHelper.GetModLines(item);
 		PoeNinjaPrice price = reward && identifiedUnique && modLines.Count == 0
 			? PoeNinjaPriceFetcher.GetNamedRewardPrice(text3)
 			: PoeNinjaPriceFetcher.GetPrice(text3, modLines, internalPathBasename, text2,
-				scoutText: reward && identifiedUnique ? text3 : null, itemRarity: rarity.ToString());
+				scoutText: reward && identifiedUnique ? text3 : null, itemRarity: rarity.ToString(), baseType: obj);
 		if (price == null)
 		{
 			return false;

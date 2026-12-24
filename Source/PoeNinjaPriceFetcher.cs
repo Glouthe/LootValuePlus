@@ -65,7 +65,8 @@ public static class PoeNinjaPriceFetcher
 
 	private const string ScoutApiBaseUrl = "https://api.poe2scout.com/poe2";
 
-	private const int CacheSchemaVersion = 4;
+	// v5 separates unique artwork aliases and splits unique prices by base type.
+	private const int CacheSchemaVersion = 5;
 
 	private static readonly string[] ScoutCurrencyCategories = new string[17]
 	{
@@ -77,11 +78,12 @@ public static class PoeNinjaPriceFetcher
 
 	private static readonly string[] NinjaExchangeTypes = new string[]
 	{
-		"Currency", "Ritual", "Expedition", "Verisium", "Runes", "Idols", "Essences", "Fragments", "Abyss", "Breach", "Delirium",
-		"UncutGems", "LineageSupportGems", "SoulCores", "Forgemarks"
+		"Currency", "Ritual", "Runes", "Idols", "Essences", "Fragments", "Abyss", "Breach",
+		"Delirium", "Expedition", "Ultimatum", "UncutGems", "Forgemarks", "Verisium",
+		"LineageSupportGems", "SoulCores"
 	};
 
-	private static readonly string[] NinjaStashTypes = new string[] { "UniqueArmours", "UniqueAccessories", "UniqueCharms", "UniqueWeapons", "UniqueJewels", "UniqueFlasks", "UniqueSanctumRelics", "UniqueTablets", "PrecursorTablets" };
+	private static readonly string[] NinjaStashTypes = new string[] { "UniqueArmours", "UniqueAccessories", "UniqueCharms", "UniqueWeapons", "UniqueJewels", "UniqueFlasks", "UniqueTablets", "PrecursorTablets" };
 
 	private static readonly HashSet<string> GenericLookupNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
 	{
@@ -137,6 +139,8 @@ public static class PoeNinjaPriceFetcher
 	private static Dictionary<string, double> flatPricesChaos = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
 	private static Dictionary<string, List<UniquePriceListing>> uniqueListingsByName = new Dictionary<string, List<UniquePriceListing>>(StringComparer.OrdinalIgnoreCase);
+
+	private static Dictionary<string, string> uniqueArtBasenameToItemName = new(StringComparer.OrdinalIgnoreCase);
 
 	private static Dictionary<string, string> pathBasenameToItemName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -285,6 +289,7 @@ public static class PoeNinjaPriceFetcher
 				flatPricesChaos.Clear();
 				uniqueListingsByName.Clear();
 				pathBasenameToItemName.Clear();
+				uniqueArtBasenameToItemName.Clear();
 				LoadedItemCount = 0;
 				lastFetchTime = DateTime.MinValue;
 				lastCompleteFetchTime = DateTime.MinValue;
@@ -330,6 +335,43 @@ public static class PoeNinjaPriceFetcher
 			cacheFilePath = Path.Combine(pluginDirectory, "price_cache.json");
 			StartFetch();
 		}
+	}
+
+	public static bool TryResolveUniqueDisplayName(string artBasename, out string displayName)
+	{
+		lock (Gate)
+		{
+			return TryResolveUniqueDisplayNameCore(artBasename, out displayName);
+		}
+	}
+
+	private static bool TryResolveUniqueDisplayNameCore(string artBasename, out string displayName)
+	{
+		displayName = string.Empty;
+		if (string.IsNullOrWhiteSpace(artBasename)) return false;
+
+		var normalizedKey = NormalizeKey(artBasename);
+		if (DefaultPathBasenames.TryGetValue(normalizedKey, out var defaultName))
+		{
+			displayName = defaultName;
+			return true;
+		}
+
+		if (uniqueArtBasenameToItemName.TryGetValue(normalizedKey, out var uniqueName) &&
+			!string.IsNullOrWhiteSpace(uniqueName))
+		{
+			displayName = uniqueName;
+			return true;
+		}
+
+		if (pathBasenameToItemName.TryGetValue(normalizedKey, out var resolvedName) &&
+			!string.IsNullOrWhiteSpace(resolvedName))
+		{
+			displayName = resolvedName;
+			return true;
+		}
+
+		return false;
 	}
 
 	public static bool TryResolveDisplayName(string internalPathBasename, out string displayName)
@@ -451,7 +493,7 @@ public static class PoeNinjaPriceFetcher
 		return (preservePrecision ? value : Math.Round(value, displayCurrency is 1 or 2 ? 1 : 3), currency);
 	}
 
-	public static PoeNinjaPrice? GetPrice(string itemName, IReadOnlyList<string>? mods = null, string? internalPathBasename = null, string? fullItemPath = null, string? scoutText = null, string? itemRarity = null)
+	public static PoeNinjaPrice? GetPrice(string itemName, IReadOnlyList<string>? mods = null, string? internalPathBasename = null, string? fullItemPath = null, string? scoutText = null, string? itemRarity = null, string? baseType = null)
 	{
 		if (string.IsNullOrWhiteSpace(itemName) && string.IsNullOrWhiteSpace(internalPathBasename) && string.IsNullOrWhiteSpace(scoutText) && (mods == null || mods.Count == 0))
 		{
@@ -476,7 +518,7 @@ public static class PoeNinjaPriceFetcher
 			if (fullItemPath?.StartsWith("Metadata/Items/Currency/", StringComparison.OrdinalIgnoreCase) == true
 				&& !IsGenericLookupName(itemName) && flatPricesChaos.TryGetValue(NormalizeKey(itemName), out double exactPrice))
 				return FromChaos(exactPrice);
-			foreach (string item in BuildNameCandidates(itemName, internalPathBasename, fullItemPath, scoutText))
+			foreach (string item in BuildNameCandidates(itemName, internalPathBasename, fullItemPath, scoutText, baseType))
 			{
 				if (!HasPriceDataForNameUnlocked(item))
 				{
@@ -570,44 +612,78 @@ public static class PoeNinjaPriceFetcher
 		};
 	}
 
-	private static List<string> BuildNameCandidates(string itemName, string? internalPathBasename, string? fullItemPath, string? scoutText)
+	private static List<string> BuildNameCandidates(
+		string itemName,
+		string? internalPathBasename,
+		string? fullItemPath,
+		string? scoutText,
+		string? baseType)
 	{
-		List<string> candidates = new List<string>();
-		HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		add(scoutText);
-		addPathBasename(internalPathBasename);
-		if (!string.IsNullOrWhiteSpace(fullItemPath))
-		{
-			string[] array = fullItemPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-			for (int i = 0; i < array.Length; i++)
-			{
-				addPathBasename(array[i]);
-			}
-		}
-		add(itemName);
-		return candidates;
+		var candidates = new List<string>();
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
 		void add(string? value)
 		{
-			if (!string.IsNullOrWhiteSpace(value))
+			if (string.IsNullOrWhiteSpace(value)) return;
+			var trimmed = value.Trim();
+			if (IsGenericLookupName(trimmed)) return;
+			if (seen.Add(trimmed)) candidates.Add(trimmed);
+		}
+
+		void addVariantCandidates(string? name)
+		{
+			if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(baseType)) return;
+			var trimmedName = name.Trim();
+			var trimmedBase = baseType.Trim();
+			if (IsGenericLookupName(trimmedName)) return;
+
+			if (trimmedBase.Contains("Runeforged", StringComparison.OrdinalIgnoreCase))
+				add($"{trimmedName} Runeforged");
+			else if (trimmedBase.Contains("Runemastered", StringComparison.OrdinalIgnoreCase))
+				add($"{trimmedName} Runemastered");
+
+			else if (fullItemPath?.Contains("Verisium", StringComparison.OrdinalIgnoreCase) == true)
 			{
-				string text = value.Trim();
-				if (!IsGenericLookupName(text) && seen.Add(text))
-				{
-					candidates.Add(text);
-				}
+				// Localized base names may lack the English prefix. Never guess between two variants.
+				var forged = $"{trimmedName} Runeforged";
+				var mastered = $"{trimmedName} Runemastered";
+				var hasForged = flatPricesChaos.ContainsKey(NormalizeKey(forged));
+				if (hasForged != flatPricesChaos.ContainsKey(NormalizeKey(mastered)))
+					add(hasForged ? forged : mastered);
+			}
+
+			var withBase = $"{trimmedName} {trimmedBase}";
+			if (!trimmedName.EndsWith($" {trimmedBase}", StringComparison.OrdinalIgnoreCase) &&
+				flatPricesChaos.ContainsKey(NormalizeKey(withBase)))
+			{
+				add(withBase);
 			}
 		}
+
 		void addPathBasename(string? basename)
 		{
-			if (!string.IsNullOrWhiteSpace(basename))
+			if (string.IsNullOrWhiteSpace(basename)) return;
+			if (TryResolveDisplayNameCore(basename, out var mapped))
 			{
-				if (TryResolveDisplayNameCore(basename, out string displayName))
-				{
-					add(displayName);
-				}
-				add(basename);
+				addVariantCandidates(mapped);
+				add(mapped);
 			}
+			add(basename);
 		}
+
+		addVariantCandidates(itemName);
+		addVariantCandidates(scoutText);
+		add(scoutText);
+		addPathBasename(internalPathBasename);
+
+		if (!string.IsNullOrWhiteSpace(fullItemPath))
+		{
+			foreach (var segment in fullItemPath.Split('/', StringSplitOptions.RemoveEmptyEntries))
+				addPathBasename(segment);
+		}
+
+		add(itemName);
+		return candidates;
 	}
 
 	private static PoeNinjaPrice? LookupPrice(string itemName, IReadOnlyList<string>? mods)
@@ -828,11 +904,12 @@ public static class PoeNinjaPriceFetcher
 		{
 			Dictionary<string, double> flat = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 			Dictionary<string, List<UniquePriceListing>> uniques = new Dictionary<string, List<UniquePriceListing>>(StringComparer.OrdinalIgnoreCase);
+			var uniqueArtNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 			Dictionary<string, string> pathNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 			double divChaos = 0;
 			double exChaos = 0;
 			int source = requestedSource;
-			ProviderResult providerResult = await FetchProviderAsync(source, league, flat, uniques, pathNames, divChaos, exChaos).ConfigureAwait(continueOnCapturedContext: false);
+			ProviderResult providerResult = await FetchProviderAsync(source, league, flat, uniques, pathNames, uniqueArtNames, divChaos, exChaos).ConfigureAwait(continueOnCapturedContext: false);
 			if (!providerResult.Success)
 			{
 				int source2 = 1 - source;
@@ -849,7 +926,8 @@ public static class PoeNinjaPriceFetcher
 				flat = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 				uniques = new Dictionary<string, List<UniquePriceListing>>(StringComparer.OrdinalIgnoreCase);
 				pathNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-				providerResult = await FetchProviderAsync(source2, league, flat, uniques, pathNames, divChaos, exChaos).ConfigureAwait(continueOnCapturedContext: false);
+				uniqueArtNames.Clear();
+				providerResult = await FetchProviderAsync(source2, league, flat, uniques, pathNames, uniqueArtNames, divChaos, exChaos).ConfigureAwait(continueOnCapturedContext: false);
 				source = source2;
 			}
 			if (!providerResult.Success)
@@ -878,11 +956,13 @@ public static class PoeNinjaPriceFetcher
 					RetainMissingPrices(flat, flatPricesChaos.Where(entry => !TabletPricePolicy.IsKey(entry.Key)));
 					RetainMissingPrices(uniques, uniqueListingsByName);
 					RetainMissingPrices(pathNames, pathBasenameToItemName);
+					RetainMissingPrices(uniqueArtNames, uniqueArtBasenameToItemName);
 				}
 				activeSource = publishedSource = source;
 				flatPricesChaos = flat;
 				uniqueListingsByName = uniques;
 				pathBasenameToItemName = pathNames;
+				uniqueArtBasenameToItemName = uniqueArtNames;
 				chaosPerDivine = ((divChaos > 0.0) ? divChaos : chaosPerDivine);
 				chaosPerExalted = ((exChaos > 0.0) ? exChaos : chaosPerExalted);
 				if (chaosPerExalted > 0.0)
@@ -912,24 +992,26 @@ public static class PoeNinjaPriceFetcher
 		foreach (var entry in previous) current.TryAdd(entry.Key, entry.Value);
 	}
 
-	private static async Task<ProviderResult> FetchProviderAsync(int source, string league, Dictionary<string, double> flat, Dictionary<string, List<UniquePriceListing>> uniques, Dictionary<string, string> pathNames, double divChaos, double exChaos)
+	private static async Task<ProviderResult> FetchProviderAsync(int source, string league, Dictionary<string, double> flat, Dictionary<string, List<UniquePriceListing>> uniques, Dictionary<string, string> pathNames, Dictionary<string, string> uniqueArtNames, double divChaos, double exChaos)
 	{
 		ProviderFetchState health = new ProviderFetchState();
 		bool supplementalComplete = true;
 		RatePair rates;
-		if (source == 1)
+		if (source == SourcePoe2Scout)
 		{
-			rates = await FetchFromScoutAsync(league, flat, uniques, pathNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
+			rates = await FetchFromScoutAsync(league, flat, uniques, pathNames, uniqueArtNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
 			if (!health.FailedRepeatedly && HasUsablePrices(flat, uniques))
 			{
 				ProviderFetchState health2 = new ProviderFetchState();
-				rates = await FetchNinjaStashOverviewsAsync(league, flat, pathNames, rates.DivChaos, rates.ExChaos, health2).ConfigureAwait(continueOnCapturedContext: false);
+				rates = await FetchNinjaStashOverviewsAsync(league, flat, pathNames, uniqueArtNames, rates.DivChaos, rates.ExChaos, health2).ConfigureAwait(continueOnCapturedContext: false);
+				if (!health2.FailedRepeatedly)
+					await FetchNinjaExchangeOverviewsAsync(league, flat, pathNames, rates.DivChaos, rates.ExChaos, health2, onlyIfMissing: true).ConfigureAwait(false);
 				supplementalComplete = health2.FailedRequests == 0;
 			}
 		}
 		else
 		{
-			rates = await FetchFromNinjaAsync(league, flat, pathNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
+			rates = await FetchFromNinjaAsync(league, flat, pathNames, uniqueArtNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
 		}
 		bool success = health.SuccessfulRequests > 0 && IsRate(rates.DivChaos) && IsRate(rates.ExChaos) && HasUsablePrices(flat, uniques);
 		if (success)
@@ -950,7 +1032,7 @@ public static class PoeNinjaPriceFetcher
 		return true;
 	}
 
-	private static async Task<RatePair> FetchFromScoutAsync(string leagueName, Dictionary<string, double> flat, Dictionary<string, List<UniquePriceListing>> uniques, Dictionary<string, string> pathNames, double divChaos, double exChaos, ProviderFetchState health)
+	private static async Task<RatePair> FetchFromScoutAsync(string leagueName, Dictionary<string, double> flat, Dictionary<string, List<UniquePriceListing>> uniques, Dictionary<string, string> pathNames, Dictionary<string, string> uniqueArtNames, double divChaos, double exChaos, ProviderFetchState health)
 	{
 		string league = Uri.EscapeDataString(leagueName);
 		RatePair result = await UpdateScoutRatesAsync(leagueName, league, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
@@ -972,7 +1054,7 @@ public static class PoeNinjaPriceFetcher
 		scoutCurrencyCategories = ScoutUniqueCategories;
 		foreach (string category2 in scoutCurrencyCategories)
 		{
-			await FetchScoutUniqueCategoryAsync(league, category2, uniques, pathNames, health).ConfigureAwait(continueOnCapturedContext: false);
+			await FetchScoutUniqueCategoryAsync(league, category2, uniques, pathNames, uniqueArtNames, health).ConfigureAwait(continueOnCapturedContext: false);
 			if (health.FailedRepeatedly)
 			{
 				return new RatePair(divChaos, exChaos);
@@ -1120,7 +1202,7 @@ public static class PoeNinjaPriceFetcher
 		}
 	}
 
-	private static async Task FetchScoutUniqueCategoryAsync(string leagueEscaped, string category, Dictionary<string, List<UniquePriceListing>> uniques, Dictionary<string, string> pathNames, ProviderFetchState health)
+	private static async Task FetchScoutUniqueCategoryAsync(string leagueEscaped, string category, Dictionary<string, List<UniquePriceListing>> uniques, Dictionary<string, string> pathNames, Dictionary<string, string> uniqueArtNames, ProviderFetchState health)
 	{
 		int page = 1;
 		for (int num = 1; page <= num; page++)
@@ -1157,6 +1239,8 @@ public static class PoeNinjaPriceFetcher
 							ExplicitMods = CombineModLists(ReadScoutModList(jObject2?["implicit_mods"]), ReadScoutModList(jObject2?["explicit_mods"]))
 						};
 						AddUniqueListing(uniques, uniquePriceListing);
+						IndexPathName(uniqueArtNames, ExtractIconBasename(item["IconUrl"]?.ToString()), uniquePriceListing.Name);
+						IndexPathName(uniqueArtNames, uniquePriceListing.Name, uniquePriceListing.Name);
 						IndexPathName(pathNames, ExtractIconBasename(item["IconUrl"]?.ToString()), uniquePriceListing.Name);
 						IndexPathName(pathNames, uniquePriceListing.Name, uniquePriceListing.Name);
 					}
@@ -1234,10 +1318,11 @@ public static class PoeNinjaPriceFetcher
 		return list;
 	}
 
-	private static void IndexPathName(Dictionary<string, string> pathNames, string? pathBasename, string? displayName)
+	private static void IndexPathName(Dictionary<string, string> pathNames, string? pathBasename, string? displayName, bool onlyIfMissing = false)
 	{
 		if (!string.IsNullOrWhiteSpace(pathBasename) && !string.IsNullOrWhiteSpace(displayName))
 		{
+			if (onlyIfMissing && pathNames.ContainsKey(NormalizeKey(pathBasename))) return;
 			pathNames[NormalizeKey(pathBasename)] = CurrencyItemNames.TryGetValue(pathBasename, out string canonical)
 				? canonical : displayName.Trim();
 		}
@@ -1300,30 +1385,34 @@ public static class PoeNinjaPriceFetcher
 		}
 	}
 
-	private static async Task<RatePair> FetchFromNinjaAsync(string league, Dictionary<string, double> flat, Dictionary<string, string> pathNames, double divChaos, double exChaos, ProviderFetchState health)
+	private static async Task<RatePair> FetchFromNinjaAsync(string league, Dictionary<string, double> flat, Dictionary<string, string> pathNames, Dictionary<string, string> uniqueArtNames, double divChaos, double exChaos, ProviderFetchState health)
 	{
-		string leagueParam = Uri.EscapeDataString(league).Replace("%20", "+");
-		string[] ninjaExchangeTypes = NinjaExchangeTypes;
-		foreach (string text in ninjaExchangeTypes)
-		{
-			RatePair result = await FetchNinjaExchangeApi("https://poe.ninja/poe2/api/economy/exchange/current/overview?league=" + leagueParam + "&type=" + text, flat, pathNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
-			divChaos = result.DivChaos;
-			exChaos = result.ExChaos;
-			if (health.FailedRepeatedly)
-			{
-				return result;
-			}
-		}
-		return await FetchNinjaStashOverviewsAsync(league, flat, pathNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
+		var rates = await FetchNinjaExchangeOverviewsAsync(league, flat, pathNames, divChaos, exChaos, health, onlyIfMissing: false).ConfigureAwait(false);
+		if (health.FailedRepeatedly) return rates;
+		return await FetchNinjaStashOverviewsAsync(league, flat, pathNames, uniqueArtNames, rates.DivChaos, rates.ExChaos, health).ConfigureAwait(false);
 	}
 
-	private static async Task<RatePair> FetchNinjaStashOverviewsAsync(string league, Dictionary<string, double> flat, Dictionary<string, string> pathNames, double divChaos, double exChaos, ProviderFetchState health)
+	private static async Task<RatePair> FetchNinjaExchangeOverviewsAsync(string league, Dictionary<string, double> flat,
+		Dictionary<string, string> pathNames, double divChaos, double exChaos, ProviderFetchState health, bool onlyIfMissing)
+	{
+		var leagueParam = Uri.EscapeDataString(league).Replace("%20", "+");
+		var rates = new RatePair(divChaos, exChaos);
+		foreach (var category in NinjaExchangeTypes)
+		{
+			var url = $"https://poe.ninja/poe2/api/economy/exchange/current/overview?league={leagueParam}&type={category}";
+			rates = await FetchNinjaExchangeApi(url, flat, pathNames, rates.DivChaos, rates.ExChaos, health, onlyIfMissing).ConfigureAwait(false);
+			if (health.FailedRepeatedly) break;
+		}
+		return rates;
+	}
+
+	private static async Task<RatePair> FetchNinjaStashOverviewsAsync(string league, Dictionary<string, double> flat, Dictionary<string, string> pathNames, Dictionary<string, string> uniqueArtNames, double divChaos, double exChaos, ProviderFetchState health)
 	{
 		string leagueParam = Uri.EscapeDataString(league).Replace("%20", "+");
 		string[] ninjaStashTypes = NinjaStashTypes;
 		foreach (string text in ninjaStashTypes)
 		{
-			exChaos = await FetchNinjaStashApi("https://poe.ninja/poe2/api/economy/stash/current/item/overview?league=" + leagueParam + "&type=" + text, text == "PrecursorTablets", flat, pathNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
+			exChaos = await FetchNinjaStashApi("https://poe.ninja/poe2/api/economy/stash/current/item/overview?league=" + leagueParam + "&type=" + text, text == "PrecursorTablets", flat, pathNames, uniqueArtNames, divChaos, exChaos, health).ConfigureAwait(continueOnCapturedContext: false);
 			if (health.FailedRepeatedly)
 			{
 				break;
@@ -1332,7 +1421,7 @@ public static class PoeNinjaPriceFetcher
 		return new RatePair(divChaos, exChaos);
 	}
 
-	private static async Task<RatePair> FetchNinjaExchangeApi(string url, Dictionary<string, double> flat, Dictionary<string, string> pathNames, double divChaos, double exChaos, ProviderFetchState health)
+	private static async Task<RatePair> FetchNinjaExchangeApi(string url, Dictionary<string, double> flat, Dictionary<string, string> pathNames, double divChaos, double exChaos, ProviderFetchState health, bool onlyIfMissing)
 	{
 		try
 		{
@@ -1343,10 +1432,12 @@ public static class PoeNinjaPriceFetcher
 			}
 			JObject jObject = JObject.Parse(text);
 			string primaryCurrency = jObject["core"]?["primary"]?.ToString() ?? string.Empty;
-			RatePair rates = ReadNinjaRates(jObject["core"], new RatePair(divChaos, exChaos));
+			RatePair rates = IsRate(divChaos) && IsRate(exChaos)
+				? new RatePair(divChaos, exChaos)
+				: ReadNinjaRates(jObject["core"], new RatePair(divChaos, exChaos));
 			divChaos = rates.DivChaos;
 			exChaos = rates.ExChaos;
-			if (string.IsNullOrEmpty(primaryCurrency) || jObject["lines"] is not JArray)
+			if (!IsRate(rates.DivChaos) || !IsRate(rates.ExChaos) || string.IsNullOrEmpty(primaryCurrency) || jObject["lines"] is not JArray)
 			{
 				health.RecordFailure();
 				return new RatePair(divChaos, exChaos);
@@ -1387,10 +1478,11 @@ public static class PoeNinjaPriceFetcher
 					if (!(num2 <= 0.0))
 					{
 						double num3 = PrimaryValueToChaos(num2, primaryCurrency, divChaos, exChaos);
-						AddFlatPrice(flat, value2, num3);
+						if (!onlyIfMissing || !flat.ContainsKey(NormalizeKey(value2)))
+							AddFlatPrice(flat, value2, num3);
 						if (dictionary2.TryGetValue(text4, out var value3))
 						{
-							IndexPathName(pathNames, ExtractIconBasename(value3), value2);
+							IndexPathName(pathNames, ExtractIconBasename(value3), value2, onlyIfMissing);
 						}
 					}
 				}
@@ -1403,7 +1495,7 @@ public static class PoeNinjaPriceFetcher
 		return new RatePair(divChaos, exChaos);
 	}
 
-	private static async Task<double> FetchNinjaStashApi(string url, bool isTablets, Dictionary<string, double> flat, Dictionary<string, string> pathNames, double divChaos, double exChaos, ProviderFetchState health)
+	private static async Task<double> FetchNinjaStashApi(string url, bool isTablets, Dictionary<string, double> flat, Dictionary<string, string> pathNames, Dictionary<string, string> uniqueArtNames, double divChaos, double exChaos, ProviderFetchState health)
 	{
 		try
 		{
@@ -1414,14 +1506,21 @@ public static class PoeNinjaPriceFetcher
 			}
 			JObject jObject = JObject.Parse(text);
 			string primaryCurrency = jObject["core"]?["primary"]?.ToString() ?? string.Empty;
-			RatePair rates = ReadNinjaRates(jObject["core"], new RatePair(divChaos, exChaos));
-			if (string.IsNullOrEmpty(primaryCurrency) || jObject["lines"] is not JArray)
+			RatePair rates = IsRate(divChaos) && IsRate(exChaos)
+				? new RatePair(divChaos, exChaos)
+				: ReadNinjaRates(jObject["core"], new RatePair(divChaos, exChaos));
+			if (!IsRate(rates.DivChaos) || !IsRate(rates.ExChaos) || string.IsNullOrEmpty(primaryCurrency) || jObject["lines"] is not JArray)
 			{
 				health.RecordFailure();
 				return exChaos;
 			}
 			if (jObject["lines"] is JArray jArray)
 			{
+				var multiBase = jArray.OfType<JObject>().Where(row => !string.IsNullOrWhiteSpace((string?)row["name"]) &&
+					!string.IsNullOrWhiteSpace((string?)row["baseType"]) && !IsRunicVariant((string)row["baseType"]))
+					.GroupBy(row => (string)row["name"], StringComparer.OrdinalIgnoreCase)
+					.Where(group => group.Select(row => (string)row["baseType"]).Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any())
+					.Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
 				foreach (JToken item in jArray)
 				{
 					string text2 = item["name"]?.ToString();
@@ -1441,9 +1540,11 @@ public static class PoeNinjaPriceFetcher
 								flat[tabletKey] = price;
 							continue;
 						}
-						string key = BuildStashCacheKey(text2, baseType);
+						string key = BuildStashCacheKey(text2, baseType, multiBase.Contains(text2));
 						AddFlatPrice(flat, key, price);
-						IndexPathName(pathNames, ExtractIconBasename(iconUrl), text2);
+						var artName = IsRunicVariant(baseType) ? text2 : key;
+						IndexPathName(uniqueArtNames, ExtractIconBasename(iconUrl), artName);
+						IndexPathName(pathNames, ExtractIconBasename(iconUrl), artName);
 					}
 				}
 			}
@@ -1482,16 +1583,21 @@ public static class PoeNinjaPriceFetcher
 		};
 	}
 
-	private static string BuildStashCacheKey(string name, string baseType)
+	private static bool IsRunicVariant(string baseType) =>
+		baseType.Contains("Runeforged", StringComparison.OrdinalIgnoreCase) ||
+		baseType.Contains("Runemastered", StringComparison.OrdinalIgnoreCase);
+
+	private static string BuildStashCacheKey(string name, string baseType, bool isMultiBase = false)
 	{
 		if (baseType.Contains("Runeforged", StringComparison.OrdinalIgnoreCase))
-		{
-			return name + " Runeforged";
-		}
+			return $"{name} Runeforged";
+
 		if (baseType.Contains("Runemastered", StringComparison.OrdinalIgnoreCase))
-		{
-			return name + " Runemastered";
-		}
+			return $"{name} Runemastered";
+
+		if (isMultiBase && !string.IsNullOrWhiteSpace(baseType))
+			return $"{name} {baseType.Trim()}";
+
 		return name;
 	}
 
@@ -1531,6 +1637,7 @@ public static class PoeNinjaPriceFetcher
 			{
 				flatPricesChaos = new Dictionary<string, double>(priceCacheSnapshot.FlatPricesChaos, StringComparer.OrdinalIgnoreCase);
 				uniqueListingsByName = ((priceCacheSnapshot.UniqueListings != null) ? new Dictionary<string, List<UniquePriceListing>>(priceCacheSnapshot.UniqueListings, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, List<UniquePriceListing>>(StringComparer.OrdinalIgnoreCase));
+				uniqueArtBasenameToItemName = new(priceCacheSnapshot.UniqueArtBasenameToItemName ?? new(), StringComparer.OrdinalIgnoreCase);
 				pathBasenameToItemName = ((priceCacheSnapshot.PathBasenameToItemName != null) ? new Dictionary<string, string>(priceCacheSnapshot.PathBasenameToItemName, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
 				chaosPerDivine = ((priceCacheSnapshot.ChaosPerDivine > 0.0) ? priceCacheSnapshot.ChaosPerDivine : chaosPerDivine);
 				chaosPerExalted = ((priceCacheSnapshot.ChaosPerExalted > 0.0) ? priceCacheSnapshot.ChaosPerExalted : chaosPerExalted);
@@ -1580,6 +1687,7 @@ public static class PoeNinjaPriceFetcher
 					ChaosPerExalted = chaosPerExalted,
 					FlatPricesChaos = new Dictionary<string, double>(flatPricesChaos, StringComparer.OrdinalIgnoreCase),
 					UniqueListings = new Dictionary<string, List<UniquePriceListing>>(uniqueListingsByName, StringComparer.OrdinalIgnoreCase),
+					UniqueArtBasenameToItemName = new(uniqueArtBasenameToItemName, StringComparer.OrdinalIgnoreCase),
 					PathBasenameToItemName = new Dictionary<string, string>(pathBasenameToItemName, StringComparer.OrdinalIgnoreCase)
 				};
 			}

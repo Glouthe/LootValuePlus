@@ -1,6 +1,7 @@
 """Merge changes to Gordin's LootValue source while preserving local edits."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -33,7 +34,7 @@ def main():
     if not re.fullmatch(r'v\d+\.\d+\.\d+', args.tag):
         parser.error('Expected a stable GameHelper release tag')
     previous = json.loads((BASELINE / 'version.json').read_text(encoding='utf-8-sig'))
-    if previous['tag'] == args.tag:
+    if previous['tag'] == args.tag and not args.checkout:
         print('Already at', args.tag)
         return
     with tempfile.TemporaryDirectory() as temporary:
@@ -47,6 +48,13 @@ def main():
         if not incoming or Path('Source/LootValuePlusCore.cs') not in incoming:
             raise SystemExit('Upstream source layout changed')
         old_files = {p.relative_to(BASELINE) for p in BASELINE.rglob('*') if p.is_file() and p.suffix in ('.cs', '.json') and p.name != 'version.json'}
+        if previous['tag'] == args.tag:
+            if previous['commit'] != commit or old_files != incoming.keys() or any(
+                read(BASELINE / path) != data for path, data in incoming.items()
+            ):
+                raise SystemExit('Baseline does not match the supplied upstream checkout')
+            print('Verified baseline', args.tag, commit)
+            return
         updates, conflicts = {}, []
         for relative in sorted(old_files | incoming.keys()):
             old, new, local = read(BASELINE / relative), incoming.get(relative), read(ROOT / relative)
@@ -66,6 +74,15 @@ def main():
             else:
                 updates[relative] = merged.stdout
         if conflicts:
+            summary = os.getenv('GITHUB_STEP_SUMMARY')
+            if summary:
+                with open(summary, 'a', encoding='utf-8') as report:
+                    report.write(f"### LootValue {previous['tag']} → {args.tag}\n\n")
+                    report.write(f"Review the [upstream changes]({UPSTREAM.removesuffix('.git')}/compare/{previous['commit']}...{commit}) in these files:\n\n")
+                    for path in conflicts:
+                        report.write(f"- `{Path(path).as_posix()}`\n")
+                    report.write("\nMerge the changes and update UpstreamBaseline together, then verify with ")
+                    report.write(f"`python scripts/sync_upstream.py {args.tag} --checkout PATH_TO_UPSTREAM`.\n")
             raise SystemExit('Manual merge required; source untouched: ' + ', '.join(conflicts))
         for relative, data in updates.items():
             for destination, content in [(ROOT / relative, data), (BASELINE / relative, incoming.get(relative))]:

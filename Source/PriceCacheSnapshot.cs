@@ -24,5 +24,7 @@ internal sealed class PriceCacheSnapshot
 
 	public Dictionary<string, List<UniquePriceListing>> UniqueListings { get; set; } = new Dictionary<string, List<UniquePriceListing>>(StringComparer.OrdinalIgnoreCase);
 
+	public Dictionary<string, string> UniqueArtBasenameToItemName { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
 	public Dictionary<string, string> PathBasenameToItemName { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 }
