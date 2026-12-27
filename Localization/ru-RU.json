@@ -60,5 +60,6 @@
   "settings.min_stash_total": "Минимальная общая стоимость вкладки тайника (ex)",
   "settings.compact_values": "Сокращать тысячи (1k)",
   "diagnostics.slots.shop": "Товары торговца",
-  "settings.show_shop_overlay": "Показывать стоимость товаров торговца"
+  "settings.show_shop_overlay": "Показывать стоимость товаров торговца",
+  "settings.show_seer_overlay": "Show value over Nameless Seer gifts"
 }

@@ -60,5 +60,6 @@
   "settings.min_stash_total": "มูลค่ารวมขั้นต่ำของแท็บคลัง (ex)",
   "settings.compact_values": "ย่อจำนวนหลักพัน (1k)",
   "diagnostics.slots.shop": "ไอเทมในร้านค้า",
-  "settings.show_shop_overlay": "แสดงราคาบนไอเทมในร้านค้า"
+  "settings.show_shop_overlay": "แสดงราคาบนไอเทมในร้านค้า",
+  "settings.show_seer_overlay": "Show value over Nameless Seer gifts"
 }

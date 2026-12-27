@@ -282,7 +282,7 @@ public sealed partial class LootValuePlusCore
 		nextRuneshapeScanUtc = DateTime.MinValue;
 	}
 
-	private IEnumerable<nint> FindRewardPanels(nint root, bool runeshape)
+	private void RefreshRewardNodes(nint root)
 	{
 		DateTime now = DateTime.UtcNow;
 		if (root != lastRewardUiRoot || now >= nextRewardDiscoveryUtc)
@@ -291,7 +291,11 @@ public sealed partial class LootValuePlusCore
 			nextRewardDiscoveryUtc = now.AddMilliseconds(Math.Clamp(Settings.SlotRescanIntervalMs, 100, 2000));
 			rewardNodes = ReadRewardTree(root, PanelSearchLimit, readIds: true).ToList();
 		}
+	}
 
+	private IEnumerable<nint> FindRewardPanels(nint root, bool runeshape)
+	{
+		RefreshRewardNodes(root);
 		var byAddress = rewardNodes.ToDictionary(node => node.Address);
 		var yielded = new HashSet<nint>();
 		foreach (RewardNode node in rewardNodes)

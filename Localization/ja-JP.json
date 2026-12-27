@@ -60,5 +60,6 @@
   "settings.min_stash_total": "スタッシュタブの最低合計額（ex）",
   "settings.compact_values": "千単位で省略表示（1k）",
   "diagnostics.slots.shop": "ショップの商品",
-  "settings.show_shop_overlay": "ショップの商品に価格を表示"
+  "settings.show_shop_overlay": "ショップの商品に価格を表示",
+  "settings.show_seer_overlay": "Show value over Nameless Seer gifts"
 }

@@ -337,15 +337,15 @@ public static class PoeNinjaPriceFetcher
 		}
 	}
 
-	public static bool TryResolveUniqueDisplayName(string artBasename, out string displayName)
+	public static bool TryResolveUniqueDisplayName(string artBasename, out string displayName, bool strictArt = false)
 	{
 		lock (Gate)
 		{
-			return TryResolveUniqueDisplayNameCore(artBasename, out displayName);
+			return TryResolveUniqueDisplayNameCore(artBasename, out displayName, strictArt);
 		}
 	}
 
-	private static bool TryResolveUniqueDisplayNameCore(string artBasename, out string displayName)
+	private static bool TryResolveUniqueDisplayNameCore(string artBasename, out string displayName, bool strictArt)
 	{
 		displayName = string.Empty;
 		if (string.IsNullOrWhiteSpace(artBasename)) return false;
@@ -363,6 +363,8 @@ public static class PoeNinjaPriceFetcher
 			displayName = uniqueName;
 			return true;
 		}
+
+		if (strictArt) return false;
 
 		if (pathBasenameToItemName.TryGetValue(normalizedKey, out var resolvedName) &&
 			!string.IsNullOrWhiteSpace(resolvedName))

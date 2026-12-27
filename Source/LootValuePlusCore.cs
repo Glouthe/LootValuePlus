@@ -140,6 +140,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		public float ScrollOffsetY { get; set; }
 
 		public int ValidItems { get; set; }
+		public int UniqueOffers { get; set; }
 
 		public int PricedCandidates { get; set; }
 
@@ -372,12 +373,14 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		readStdVectorMethod = null;
 		readIntPtrMethod = null;
 		groundDropsByName.Clear();
+		ClearSeerOffers();
 		cachedShopSlots.Clear();
 		cachedShopGridAddress = 0;
 		cachedLeftSlots.Clear();
 		cachedRightSlots.Clear();
 		cachedLeftPanelAddress = IntPtr.Zero;
 		cachedRightPanelAddress = IntPtr.Zero;
+		ClearSeerOffers();
 		ClearRitualRewards();
 		nextSlotScanUtc = DateTime.MinValue;
 		cachedExchangeLabels.Clear();
@@ -406,6 +409,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		ImGui.Checkbox(PluginText.Label("settings.show_stash_overlay", "Show value over stash items", "LootValuePlusShowStashOverlay"), ref Settings.ShowStashOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.compact_values", "Abbreviate thousands (1k)", "LootValuePlusCompactValues"), ref Settings.CompactValues);
 		ImGui.Checkbox(PluginText.Label("settings.show_shop_overlay", "Show value over shop items", "LootValuePlusShowShopOverlay"), ref Settings.ShowShopOverlay);
+		ImGui.Checkbox(PluginText.Label("settings.show_seer_overlay", "Show value over Nameless Seer gifts", "LootValuePlusShowSeerOverlay"), ref Settings.ShowSeerOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.show_inventory_overlay", "Show value over inventory items", "LootValuePlusShowInventoryOverlay"), ref Settings.ShowInventoryOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.show_ritual_overlay", "Show value over Ritual rewards", "LootValuePlusShowRitualOverlay"), ref Settings.ShowRitualOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.show_runeshape_overlay", "Show values in Runeshape Combinations and Runeshape Tome", "LootValuePlusShowRuneshapeOverlay"), ref Settings.ShowRuneshapeOverlay);
@@ -534,7 +538,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			}
 			DrawLabels();
 		}
-		if (Settings.ShowStashOverlay || Settings.ShowShopOverlay || Settings.ShowInventoryOverlay || Settings.ShowRitualOverlay || Settings.ShowSlotDebugInfo)
+		if (Settings.ShowStashOverlay || Settings.ShowShopOverlay || Settings.ShowSeerOverlay || Settings.ShowInventoryOverlay || Settings.ShowRitualOverlay || Settings.ShowSlotDebugInfo)
 		{
 			DrawItemSlotValues();
 		}
@@ -892,21 +896,21 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			}
 		}
 	}
-	private static bool TryResolveUniqueName(string artBasename, bool allowPriceKeyFallback, out string uniqueName)
+	private static bool TryResolveUniqueName(string artBasename, bool allowPriceKeyFallback, out string uniqueName, bool strictArt = false)
 	{
 		uniqueName = string.Empty;
 		if (string.IsNullOrWhiteSpace(artBasename)) return false;
 
 		foreach (var key in ArtKeyVariants(artBasename))
 		{
-			if (PoeNinjaPriceFetcher.TryResolveUniqueDisplayName(key, out var resolved) &&
+			if (PoeNinjaPriceFetcher.TryResolveUniqueDisplayName(key, out var resolved, strictArt) &&
 				!PoeNinjaPriceFetcher.IsGenericLookupName(resolved))
 			{
 				uniqueName = resolved;
 				return true;
 			}
 
-			if (allowPriceKeyFallback && PoeNinjaPriceFetcher.HasPriceDataForName(key))
+			if (!strictArt && allowPriceKeyFallback && PoeNinjaPriceFetcher.HasPriceDataForName(key))
 			{
 				uniqueName = key;
 				return true;
@@ -1174,7 +1178,17 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		bool flag2 = Settings.ShowRitualOverlay || Settings.ShowSlotDebugInfo;
 		nint num2 = ((scanLeft && gameUi.LeftPanel.IsVisible) ? gameUi.LeftPanel.Address : IntPtr.Zero);
 		nint num3 = ((flag && gameUi.RightPanel.IsVisible) ? gameUi.RightPanel.Address : IntPtr.Zero);
-		var shop = (Settings.ShowShopOverlay || Settings.ShowSlotDebugInfo) ? ResolveVisibleGrid(gameUi.Address, ShopGridPath) : 0;
+		var shop = (Settings.ShowShopOverlay || Settings.ShowSeerOverlay || Settings.ShowSlotDebugInfo) ? ResolveVisibleGrid(gameUi.Address, ShopGridPath) : 0;
+		var left = gameUi.LeftPanel.IsVisible ? gameUi.LeftPanel.Address : 0;
+		var right = gameUi.RightPanel.IsVisible ? gameUi.RightPanel.Address : 0;
+		UpdateSeerOffers(gameUi.Address, left, right, shop);
+		if (!Settings.ShowShopOverlay && !Settings.ShowSlotDebugInfo) shop = 0;
+		if (seerPanel != 0)
+		{
+			if (left != 0 && (IsDescendantOf(seerPanel, left) || IsDescendantOf(left, seerPanel))) num2 = 0;
+			if (right != 0 && (IsDescendantOf(seerPanel, right) || IsDescendantOf(right, seerPanel))) num3 = 0;
+			if (shop != 0 && (IsDescendantOf(seerPanel, shop) || IsDescendantOf(shop, seerPanel))) shop = 0;
+		}
 		// The vendor grid and its parent must not both draw a price over the same item.
 		if (shop != 0) num2 = 0;
 		if (shop != cachedShopGridAddress || num2 != cachedLeftPanelAddress || num3 != cachedRightPanelAddress)
@@ -1218,8 +1232,10 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		ScrollFrameState scrollFrameState2 = GetScrollFrameState(cachedRightSlots);
 		ScrollFrameState scrollFrameState3 = GetScrollFrameState(cachedRitualSlots);
 		var shopScroll = GetScrollFrameState(cachedShopSlots);
+		var seerScroll = GetScrollFrameState(cachedSeerSlots);
 		bool hidePrices = Settings.HideSlotPricesOnHover && (IsAnySlotHovered(cachedLeftSlots, scrollFrameState) || IsAnySlotHovered(cachedRightSlots, scrollFrameState2)
 			|| IsAnySlotHovered(cachedShopSlots, shopScroll) || IsAnySlotHovered(cachedRitualSlots, scrollFrameState3));
+		DrawItemSlots(cachedSeerSlots, Settings.ShowSeerOverlay, hidePrices, seerScroll, hideHoveredOnly: Settings.HideSlotPricesOnHover);
 		DrawItemSlots(cachedShopSlots, Settings.ShowShopOverlay, hidePrices, shopScroll);
 		DrawItemSlots(cachedLeftSlots, Settings.ShowStashOverlay, hidePrices, scrollFrameState);
 		DrawItemSlots(cachedRightSlots, Settings.ShowInventoryOverlay, hidePrices, scrollFrameState2);
@@ -1234,7 +1250,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 	}
 
 	private List<SlotInfo> ScanItemSlots(nint panelAddress, Vector2 panelPosition, Vector2 panelSize, out SlotScanReport report,
-		bool applyMinimum = true, int itemAddressOffset = UiElementItemAddressOffset, int fallbackItemAddressOffset = 0)
+		bool applyMinimum = true, int itemAddressOffset = UiElementItemAddressOffset, int fallbackItemAddressOffset = 0, bool seer = false)
 	{
 		report = new SlotScanReport(panelAddress, itemAddressOffset);
 		Dictionary<nint, List<SlotElementCandidate>> dictionary = new Dictionary<nint, List<SlotElementCandidate>>();
@@ -1344,7 +1360,14 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 				continue;
 			}
 			report.ValidItems++;
-			if (TryPriceItem(item, out double valueEx, out string label, includeUniqueName: false, reward: !applyMinimum))
+			if (seer)
+			{
+				bool unique = item.TryGetComponent<Mods>(out var giftMods) && giftMods.Rarity == Rarity.Unique;
+				if (unique || (giftMods == null && item.TryGetComponent<RenderItem>(out var giftArt)
+					&& TryResolveUniqueName(ExtractArtBasename(giftArt.ResourcePath), false, out _, strictArt: true)))
+					report.UniqueOffers++;
+			}
+			if (TryPriceItem(item, out double valueEx, out string label, includeUniqueName: false, reward: !applyMinimum, seer: seer))
 			{
 				bool show = !applyMinimum || valueEx >= Settings.MinValueEx;
 				if (show) report.PricedCandidates++;
@@ -1358,8 +1381,11 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			else
 			{
 				if (!applyMinimum && report.UnpricedSamples.Count < SlotScanReport.MaxSamples)
-					report.UnpricedSamples.Add(item.Path);
-				if (Settings.HideSlotPricesOnHover)
+					report.UnpricedSamples.Add(seer && item.TryGetComponent<RenderItem>(out var render)
+						? $"{item.Path}  art={ExtractArtBasename(render.ResourcePath)}" : item.Path);
+				if (seer && Settings.ShowSeerOverlay && PoeNinjaPriceFetcher.LoadedItemCount > 0)
+					list2.Add(new SlotInfo(num6, position, size, "?", scroll2, elementAddress, selectedOffset, rectAddress));
+				else if (Settings.HideSlotPricesOnHover)
 					list2.Add(new SlotInfo(num6, position, size, string.Empty, scroll2,
 						fallbackItemAddressOffset != 0 ? elementAddress : 0, selectedOffset,
 						fallbackItemAddressOffset != 0 ? rectAddress : 0));
@@ -1487,6 +1513,9 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			DrawSlotScanReport(PluginText.T("diagnostics.slots.ritual_rewards", "Ritual rewards"), ritualSlotReport);
 			ImGui.Separator();
 			DrawSlotScanReport(PluginText.T("diagnostics.slots.shop", "Shop items"), shopSlotReport);
+			ImGui.Separator();
+			ImGui.TextUnformatted($"Nameless Seer: {seerStatus}");
+			DrawSlotScanReport("Seer gifts", seerReport);
 		}
 		ImGui.End();
 	}
@@ -1501,12 +1530,12 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			ImGui.TextUnformatted(rejectedSample);
 		}
 		if (report.FallbackPointers > 0)
-			ImGui.TextUnformatted($"Ritual slots using alternate offset: {report.FallbackPointers}");
+			ImGui.TextUnformatted($"Slots using alternate offset: {report.FallbackPointers}");
 		foreach (string path in report.UnpricedSamples)
 			ImGui.TextUnformatted($"{PluginText.T("diagnostics.no_price", "NO PRICE")}  {path}");
 	}
 
-	private void DrawItemSlots(IReadOnlyList<SlotInfo> slots, bool drawPrices, bool hidePrices, ScrollFrameState scroll)
+	private void DrawItemSlots(IReadOnlyList<SlotInfo> slots, bool drawPrices, bool hidePrices, ScrollFrameState scroll, bool hideHoveredOnly = false)
 	{
 		ImDrawListPtr backgroundDrawList = ImGui.GetBackgroundDrawList();
 		ImFontPtr font = ImGui.GetFont();
@@ -1539,6 +1568,8 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 					backgroundDrawList.AddRect(liveSlotPosition, liveSlotPosition + liveSlotSize, 4294902015u, 0f, ImDrawFlags.None, 2f);
 					backgroundDrawList.AddText(font, num, liveSlotPosition, uint.MaxValue, $"E: {((IntPtr)slot.ItemAddress).ToInt64():X}");
 				}
+				// The Seer offers a choice: keep the other prices visible while comparing a tooltip.
+				if (hideHoveredOnly && ImGui.IsMouseHoveringRect(liveSlotPosition, liveSlotPosition + liveSlotSize, false)) continue;
 				if (drawPrices && !hidePrices && slot.ValueText.Length > 0)
 				{
 					float num3 = ImGui.CalcTextSize(slot.ValueText).X * Settings.SlotFontScale;
@@ -1675,11 +1706,11 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		ImGui.End();
 	}
 
-	private bool TryPriceItem(Item item, out double valueEx, out string label, bool includeUniqueName = true, bool reward = false)
+	private bool TryPriceItem(Item item, out double valueEx, out string label, bool includeUniqueName = true, bool reward = false, bool seer = false)
 	{
 		valueEx = 0.0;
 		label = string.Empty;
-		if (!TryGetMarketPrice(item, out PoeNinjaPrice price2, out string text3, out _, out Rarity rarity, reward)) return false;
+		if (!TryGetMarketPrice(item, out PoeNinjaPrice price2, out string text3, out _, out Rarity rarity, reward, seer)) return false;
 		(double Value, string Currency) displayPrice = PoeNinjaPriceFetcher.GetDisplayPrice(price2, Settings.DisplayCurrency, preservePrecision: reward);
 		valueEx = PoeNinjaPriceFetcher.GetDisplayPrice(price2, 1, preservePrecision: reward).Value;
 		string text5 = includeUniqueName && rarity == Rarity.Unique && Settings.RevealUnidentifiedUniques ? text3 + " — " : string.Empty;
@@ -1687,7 +1718,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		return true;
 	}
 
-	private bool TryGetMarketPrice(Item item, out PoeNinjaPrice totalPrice, out string name, out int quantity, out Rarity rarity, bool reward = false)
+	private bool TryGetMarketPrice(Item item, out PoeNinjaPrice totalPrice, out string name, out int quantity, out Rarity rarity, bool reward = false, bool seer = false)
 	{
 		totalPrice = null;
 		name = string.Empty;
@@ -1703,16 +1734,23 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		string internalPathBasename = (text2.Contains('/') ? text2.Substring(text2.LastIndexOf('/') + 1) : text2);
 		string text3 = obj;
 		bool identifiedUnique = false;
-		if (rarity == Rarity.Unique && TryResolveUniqueName(text, true, out var uniqueName))
+		if ((rarity == Rarity.Unique || seer) && TryResolveUniqueName(text, true, out var uniqueName, strictArt: seer))
 		{
 			text3 = uniqueName;
 			identifiedUnique = true;
 		}
+		// A gift's base may be shared by unrelated uniques. Never quote the generic base.
+		if (seer)
+		{
+			if (!identifiedUnique) return false;
+			rarity = Rarity.Unique;
+		}
 		List<string> modLines = ItemModHelper.GetModLines(item);
 		PoeNinjaPrice price = reward && identifiedUnique && modLines.Count == 0
 			? PoeNinjaPriceFetcher.GetNamedRewardPrice(text3)
-			: PoeNinjaPriceFetcher.GetPrice(text3, modLines, internalPathBasename, text2,
+			: PoeNinjaPriceFetcher.GetPrice(text3, modLines, seer ? null : internalPathBasename, seer ? null : text2,
 				scoutText: reward && identifiedUnique ? text3 : null, itemRarity: rarity.ToString(), baseType: obj);
+		if (seer && modLines.Count > 0 && price == null) price = PoeNinjaPriceFetcher.GetNamedRewardPrice(text3);
 		if (price == null)
 		{
 			return false;

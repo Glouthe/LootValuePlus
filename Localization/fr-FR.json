@@ -60,5 +60,6 @@
   "settings.min_stash_total": "Valeur totale minimale de l’onglet du coffre (ex)",
   "settings.compact_values": "Abréger les milliers (1k)",
   "diagnostics.slots.shop": "Objets du marchand",
-  "settings.show_shop_overlay": "Afficher la valeur des objets du marchand"
+  "settings.show_shop_overlay": "Afficher la valeur des objets du marchand",
+  "settings.show_seer_overlay": "Show value over Nameless Seer gifts"
 }

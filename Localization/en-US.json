@@ -62,5 +62,6 @@
   "settings.min_stash_total": "Minimum stash tab total (ex)",
   "settings.compact_values": "Abbreviate thousands (1k)",
   "diagnostics.slots.shop": "Shop items",
-  "settings.show_shop_overlay": "Show value over shop items"
+  "settings.show_shop_overlay": "Show value over shop items",
+  "settings.show_seer_overlay": "Show value over Nameless Seer gifts"
 }

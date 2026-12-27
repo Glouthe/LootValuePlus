@@ -22,6 +22,7 @@ LootValuePlus replaces the price overlay provided by LootValue. Disable conflict
 | Ground loot | Individual or stack values attached to loot labels, with an optional highlight for valuable drops. |
 | Stash and inventory | Individual item and stack values inside the corresponding game panels. |
 | Ritual rewards | Estimated market value of offered items in the Ritual reward window. |
+| Nameless Seer | Prices for unique gifts, including offers below the normal market filter. A question mark means there is no reliable price match. |
 | Runeshape Combinations | Market value of expedition rewards listed on a selected Remnant. |
 | Runeshape Tome | Market value of the recipes' rewards in the Tome (usually opened with `B`). |
 | Currency Exchange | Estimated total value of owned currency stacks shown in the exchange. |

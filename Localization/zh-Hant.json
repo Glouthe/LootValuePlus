@@ -60,5 +60,6 @@
   "settings.min_stash_total": "倉庫頁最低總價值（ex）",
   "settings.compact_values": "縮寫千位數（1k）",
   "diagnostics.slots.shop": "商店物品",
-  "settings.show_shop_overlay": "在商店物品上顯示價格"
+  "settings.show_shop_overlay": "在商店物品上顯示價格",
+  "settings.show_seer_overlay": "Show value over Nameless Seer gifts"
 }

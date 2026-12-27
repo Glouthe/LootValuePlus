@@ -60,5 +60,6 @@
   "settings.min_stash_total": "Mindestgesamtwert des Truhenfachs (ex)",
   "settings.compact_values": "Tausender abkürzen (1k)",
   "diagnostics.slots.shop": "Händlerangebote",
-  "settings.show_shop_overlay": "Wert über Händlerangeboten anzeigen"
+  "settings.show_shop_overlay": "Wert über Händlerangeboten anzeigen",
+  "settings.show_seer_overlay": "Show value over Nameless Seer gifts"
 }

@@ -60,5 +60,6 @@
   "settings.min_stash_total": "보관함 탭의 최소 총액(ex)",
   "settings.compact_values": "천 단위 축약 표시(1k)",
   "diagnostics.slots.shop": "상점 아이템",
-  "settings.show_shop_overlay": "상점 아이템에 가격 표시"
+  "settings.show_shop_overlay": "상점 아이템에 가격 표시",
+  "settings.show_seer_overlay": "Show value over Nameless Seer gifts"
 }

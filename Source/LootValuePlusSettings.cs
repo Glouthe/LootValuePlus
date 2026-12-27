@@ -12,6 +12,8 @@ public sealed class LootValuePlusSettings : IPSettings
 
 	public bool ShowShopOverlay = true;
 
+	public bool ShowSeerOverlay = true;
+
 	public bool CompactValues = true;
 
 	public float MinStashTotalEx;
