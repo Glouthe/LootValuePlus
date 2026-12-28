@@ -11,6 +11,7 @@ public sealed class LootValuePlusSettings : IPSettings
 	public bool ShowStashOverlay = true;
 
 	public bool ShowShopOverlay = true;
+	public bool ShowWarSpoilsOverlay = true;
 
 	public bool ShowSeerOverlay = true;
 

@@ -61,5 +61,7 @@
   "settings.compact_values": "Tausender abkürzen (1k)",
   "diagnostics.slots.shop": "Händlerangebote",
   "settings.show_shop_overlay": "Wert über Händlerangeboten anzeigen",
-  "settings.show_seer_overlay": "Show value over Nameless Seer gifts"
+  "settings.show_seer_overlay": "Show value over Nameless Seer gifts",
+  "diagnostics.slots.war_spoils": "Kriegsbeute (War Spoils)",
+  "settings.show_war_spoils_overlay": "Wert über Kriegsbeute anzeigen"
 }

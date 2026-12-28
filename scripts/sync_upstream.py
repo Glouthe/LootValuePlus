@@ -26,6 +26,25 @@ def read(path):
     return path.read_text(encoding='utf-8-sig').encode() if path.exists() else None
 
 
+def merge_locale(old, new, local):
+    # Independent strings can change on adjacent lines in both repositories.
+    base, incoming, result = (json.loads(data) for data in (old, new, local))
+    missing = object()
+    for key in dict.fromkeys([*base, *incoming]):
+        before = base.get(key, missing)
+        after = incoming.get(key, missing)
+        current = result.get(key, missing)
+        if before == after or current == after:
+            continue
+        if current != before:
+            return None
+        if after is missing:
+            del result[key]
+        else:
+            result[key] = after
+    return (json.dumps(result, ensure_ascii=False, indent=2) + '\n').encode()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('tag')
@@ -65,6 +84,13 @@ def main():
                 continue
             if old is None or new is None or local is None:
                 conflicts.append(str(relative))
+                continue
+            if relative.parts[0] == 'Localization' and relative.suffix == '.json':
+                merged_locale = merge_locale(old, new, local)
+                if merged_locale is None:
+                    conflicts.append(str(relative))
+                else:
+                    updates[relative] = merged_locale
                 continue
             for name, content in [('local', local), ('base', old), ('incoming', new)]:
                 (temp / name).write_bytes(content)

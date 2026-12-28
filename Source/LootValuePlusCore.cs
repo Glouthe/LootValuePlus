@@ -376,6 +376,8 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		ClearSeerOffers();
 		cachedShopSlots.Clear();
 		cachedShopGridAddress = 0;
+		cachedWarSpoilsSlots?.Clear();
+		cachedWarSpoilsContainerAddress = 0;
 		cachedLeftSlots.Clear();
 		cachedRightSlots.Clear();
 		cachedLeftPanelAddress = IntPtr.Zero;
@@ -409,6 +411,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		ImGui.Checkbox(PluginText.Label("settings.show_stash_overlay", "Show value over stash items", "LootValuePlusShowStashOverlay"), ref Settings.ShowStashOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.compact_values", "Abbreviate thousands (1k)", "LootValuePlusCompactValues"), ref Settings.CompactValues);
 		ImGui.Checkbox(PluginText.Label("settings.show_shop_overlay", "Show value over shop items", "LootValuePlusShowShopOverlay"), ref Settings.ShowShopOverlay);
+		ImGui.Checkbox(PluginText.Label("settings.show_war_spoils_overlay", "Show value over War Spoils rewards", "LootValuePlusShowWarSpoilsOverlay"), ref Settings.ShowWarSpoilsOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.show_seer_overlay", "Show value over Nameless Seer gifts", "LootValuePlusShowSeerOverlay"), ref Settings.ShowSeerOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.show_inventory_overlay", "Show value over inventory items", "LootValuePlusShowInventoryOverlay"), ref Settings.ShowInventoryOverlay);
 		ImGui.Checkbox(PluginText.Label("settings.show_ritual_overlay", "Show value over Ritual rewards", "LootValuePlusShowRitualOverlay"), ref Settings.ShowRitualOverlay);
@@ -538,7 +541,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			}
 			DrawLabels();
 		}
-		if (Settings.ShowStashOverlay || Settings.ShowShopOverlay || Settings.ShowSeerOverlay || Settings.ShowInventoryOverlay || Settings.ShowRitualOverlay || Settings.ShowSlotDebugInfo)
+		if (Settings.ShowStashOverlay || Settings.ShowShopOverlay || Settings.ShowWarSpoilsOverlay || Settings.ShowSeerOverlay || Settings.ShowInventoryOverlay || Settings.ShowRitualOverlay || Settings.ShowSlotDebugInfo)
 		{
 			DrawItemSlotValues();
 		}
@@ -1124,6 +1127,13 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 
 	private static ReadOnlySpan<int> ShopGridPath => [86, 7, 1, 0, 0];
 
+	private const int MaxGridTiles = 256;
+	private const int MaxWarSpoilsNodes = 256;
+	private static ReadOnlySpan<int> WarSpoilsGridRelPath => [3, 2];
+	private SlotScanReport warSpoilsSlotReport = new(IntPtr.Zero);
+	private List<SlotInfo> cachedWarSpoilsSlots = new();
+	private IntPtr cachedWarSpoilsContainerAddress;
+
 	private List<SlotInfo> cachedShopSlots = new();
 	private nint cachedShopGridAddress;
 	private SlotScanReport shopSlotReport = new(0);
@@ -1138,32 +1148,82 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			root = children[index];
 		}
 
-		return TryGetVisibleChildren(root, out var tiles) && tiles.Length is > 0 and <= 256
+		return TryGetVisibleChildren(root, out var tiles) && tiles.Length is > 0 and <= MaxGridTiles
 			? root : IntPtr.Zero;
 	}
 
-	private void ScanOfferGrid(IntPtr grid, ref List<SlotInfo> slots, out SlotScanReport report)
+	private readonly record struct OfferGrid(IntPtr Address, Vector2 Position, Vector2 Size);
+
+	private OfferGrid ResolveWarSpoilsGrid(IntPtr container)
 	{
-		// Validate direct tiles only at the rescan interval, not on every frame.
-		if (TryGetVisibleChildren(grid, out var tiles) &&
-			PluginUiElementReflection.TryGetAbsoluteRect(grid, out var position, out var size))
+		if (container == IntPtr.Zero) return default;
+
+		var candidate = ResolveVisibleGrid(container, WarSpoilsGridRelPath);
+		var grid = ValidateOfferGrid(candidate);
+		if (grid.Address != IntPtr.Zero) return grid;
+
+		// Allow layout shifts within the visible container. Bound the queue as well as the reads.
+		var queue = new Queue<IntPtr>();
+		var visited = new HashSet<IntPtr> { container };
+		queue.Enqueue(container);
+		while (queue.TryDequeue(out var current))
 		{
-			foreach (var tile in tiles)
+			if (!TryGetVisibleChildren(current, out var children)) continue;
+			if (current != candidate)
 			{
-				var pointer = readIntPtrMethod?.Invoke(handleObj, new object[] { tile + UiElementItemAddressOffset });
-				if (pointer is IntPtr item && item != IntPtr.Zero &&
-					PluginUiElementReflection.TryValidateItemAddress(item, out _, out _))
-				{
-					slots = ScanItemSlots(grid, position, size, out report);
-					return;
-				}
+				grid = ValidateOfferGrid(current, children);
+				if (grid.Size.X >= 40f && grid.Size.Y >= 40f) return grid;
 			}
+
+			foreach (var child in children)
+			{
+				if (visited.Count >= MaxWarSpoilsNodes) break;
+				if (child != IntPtr.Zero && visited.Add(child)) queue.Enqueue(child);
+			}
+		}
+
+		return default;
+	}
+
+	// All offer grids must have a valid direct item tile. Only validate at the rescan interval.
+	private OfferGrid ValidateOfferGrid(IntPtr address, IntPtr[]? tiles = null)
+	{
+		if (address == IntPtr.Zero) return default;
+		if (tiles == null && !TryGetVisibleChildren(address, out tiles)) return default;
+		if (tiles.Length is 0 or > MaxGridTiles) return default;
+
+		foreach (var tile in tiles)
+		{
+			if (!HasValidItemPointer(tile)) continue;
+			return PluginUiElementReflection.TryGetAbsoluteRect(address, out var position, out var size)
+				? new OfferGrid(address, position, size) : default;
+		}
+
+		return default;
+	}
+
+	private bool HasValidItemPointer(IntPtr element)
+	{
+		if (element == IntPtr.Zero || readIntPtrMethod == null) return false;
+		var pointerValue = readIntPtrMethod.Invoke(handleObj, new object[] { element + UiElementItemAddressOffset });
+		return pointerValue is IntPtr itemAddress &&
+			   itemAddress != IntPtr.Zero &&
+			   PluginUiElementReflection.TryValidateItemAddress(itemAddress, out _, out _);
+	}
+
+	private void ScanOfferGrid(IntPtr address, ref List<SlotInfo> slots, out SlotScanReport report, bool isWarSpoils = false)
+	{
+		var grid = isWarSpoils ? ResolveWarSpoilsGrid(address) : ValidateOfferGrid(address);
+		if (grid.Address != IntPtr.Zero)
+		{
+			slots = ScanItemSlots(grid.Address, grid.Position, grid.Size, out report);
+			return;
 		}
 
 		// Hot Reload can add the shop cache to an already running plugin instance.
 		slots ??= new List<SlotInfo>();
 		slots.Clear();
-		report = new SlotScanReport(grid);
+		report = new SlotScanReport(address);
 	}
 
 	private void DrawItemSlotValues()
@@ -1179,6 +1239,9 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		nint num2 = ((scanLeft && gameUi.LeftPanel.IsVisible) ? gameUi.LeftPanel.Address : IntPtr.Zero);
 		nint num3 = ((flag && gameUi.RightPanel.IsVisible) ? gameUi.RightPanel.Address : IntPtr.Zero);
 		var shop = (Settings.ShowShopOverlay || Settings.ShowSeerOverlay || Settings.ShowSlotDebugInfo) ? ResolveVisibleGrid(gameUi.Address, ShopGridPath) : 0;
+		var container = gameUi.GenericItemContainer;
+		var warSpoils = (Settings.ShowWarSpoilsOverlay || Settings.ShowSlotDebugInfo) && container.Address != 0 && container.IsVisible
+			? container.Address : IntPtr.Zero;
 		var left = gameUi.LeftPanel.IsVisible ? gameUi.LeftPanel.Address : 0;
 		var right = gameUi.RightPanel.IsVisible ? gameUi.RightPanel.Address : 0;
 		UpdateSeerOffers(gameUi.Address, left, right, shop);
@@ -1191,9 +1254,10 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		}
 		// The vendor grid and its parent must not both draw a price over the same item.
 		if (shop != 0) num2 = 0;
-		if (shop != cachedShopGridAddress || num2 != cachedLeftPanelAddress || num3 != cachedRightPanelAddress)
+		if (shop != cachedShopGridAddress || warSpoils != cachedWarSpoilsContainerAddress || num2 != cachedLeftPanelAddress || num3 != cachedRightPanelAddress)
 		{
 			cachedShopGridAddress = shop;
+			cachedWarSpoilsContainerAddress = warSpoils;
 			cachedLeftPanelAddress = num2;
 			cachedRightPanelAddress = num3;
 			nextSlotScanUtc = DateTime.MinValue;
@@ -1202,6 +1266,7 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		if (utcNow >= nextSlotScanUtc)
 		{
 			nextSlotScanUtc = utcNow.AddMilliseconds(Math.Clamp(Settings.SlotRescanIntervalMs, 100, 2000));
+			ScanOfferGrid(warSpoils, ref cachedWarSpoilsSlots, out warSpoilsSlotReport, isWarSpoils: true);
 			if (shop != 0) ScanOfferGrid(shop, ref cachedShopSlots, out shopSlotReport);
 			else if (cachedShopSlots.Count != 0 || shopSlotReport.PanelAddress != 0)
 			{
@@ -1232,11 +1297,14 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 		ScrollFrameState scrollFrameState2 = GetScrollFrameState(cachedRightSlots);
 		ScrollFrameState scrollFrameState3 = GetScrollFrameState(cachedRitualSlots);
 		var shopScroll = GetScrollFrameState(cachedShopSlots);
+		var warSpoilsScroll = GetScrollFrameState(cachedWarSpoilsSlots);
 		var seerScroll = GetScrollFrameState(cachedSeerSlots);
 		bool hidePrices = Settings.HideSlotPricesOnHover && (IsAnySlotHovered(cachedLeftSlots, scrollFrameState) || IsAnySlotHovered(cachedRightSlots, scrollFrameState2)
+			|| IsAnySlotHovered(cachedWarSpoilsSlots, warSpoilsScroll)
 			|| IsAnySlotHovered(cachedShopSlots, shopScroll) || IsAnySlotHovered(cachedRitualSlots, scrollFrameState3));
 		DrawItemSlots(cachedSeerSlots, Settings.ShowSeerOverlay, hidePrices, seerScroll, hideHoveredOnly: Settings.HideSlotPricesOnHover);
 		DrawItemSlots(cachedShopSlots, Settings.ShowShopOverlay, hidePrices, shopScroll);
+		DrawItemSlots(cachedWarSpoilsSlots, Settings.ShowWarSpoilsOverlay, hidePrices, warSpoilsScroll);
 		DrawItemSlots(cachedLeftSlots, Settings.ShowStashOverlay, hidePrices, scrollFrameState);
 		DrawItemSlots(cachedRightSlots, Settings.ShowInventoryOverlay, hidePrices, scrollFrameState2);
 		if (flag2 && cachedRitualGridAddress != 0 && PluginUiElementReflection.TryGetAbsoluteRect(cachedRitualGridAddress, out _, out _))
@@ -1513,6 +1581,8 @@ public sealed partial class LootValuePlusCore : PCore<LootValuePlusSettings>
 			DrawSlotScanReport(PluginText.T("diagnostics.slots.ritual_rewards", "Ritual rewards"), ritualSlotReport);
 			ImGui.Separator();
 			DrawSlotScanReport(PluginText.T("diagnostics.slots.shop", "Shop items"), shopSlotReport);
+			ImGui.Separator();
+			DrawSlotScanReport(PluginText.T("diagnostics.slots.war_spoils", "War Spoils"), warSpoilsSlotReport);
 			ImGui.Separator();
 			ImGui.TextUnformatted($"Nameless Seer: {seerStatus}");
 			DrawSlotScanReport("Seer gifts", seerReport);
